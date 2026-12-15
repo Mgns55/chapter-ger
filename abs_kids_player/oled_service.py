@@ -98,8 +98,17 @@ from .rotary_ui import (
     title_sort_text,
 )
 from .spoken_navigation import SpokenNavigationFeedback
-from .software_update import load_update_state, mark_update_display_ready, update_state_is_active
-from .wifi import SETUP_HOTSPOT_SSID, SETUP_HOTSPOT_URL, WifiStatus, has_saved_home_wifi, wifi_status
+from .software_update import load_update_state, mark_update_display_ready, update_state_is_active, update_state_path
+from .wifi import (
+    SETUP_HOTSPOT_SSID,
+    SETUP_HOTSPOT_URL,
+    WifiStatus,
+    has_saved_home_wifi,
+    run_status_command,
+    wifi_status,
+)
+from .config import config_path
+from . import easter_eggs
 
 
 DEFAULT_REFRESH_SECONDS = 0.14
@@ -107,6 +116,12 @@ DEFAULT_STATUS_REFRESH_SECONDS = 5.0
 DEFAULT_SPLASH_SECONDS = 0.5
 DEFAULT_STARTUP_NETWORK_GRACE_SECONDS = 30.0
 DEFAULT_HOME_REFRESH_SECONDS = 60.0
+# While a book plays the library rarely changes; reloading it is the heaviest job the
+# player has (download + parse), so do it rarely and never while someone turns a knob.
+LIBRARY_REFRESH_WHILE_PLAYING_SECONDS = 900.0
+LIBRARY_REFRESH_INPUT_QUIET_SECONDS = 8.0
+MIN_LOOP_SECONDS = 0.03                 # an input wakes the loop at once, but not more often
+CONFIG_RECHECK_SECONDS = 30.0           # reread settings at least this often even if unchanged
 DEFAULT_TITLE_SCROLL_DELAY_SECONDS = 2.0
 DEFAULT_TITLE_SCROLL_PX_PER_SECOND = 16.0
 DEFAULT_TITLE_SCROLL_LOOP_PAUSE_SECONDS = 2.0
@@ -120,7 +135,7 @@ DEFAULT_UNMUTE_VOLUME_PERCENT = 10
 DEFAULT_BOOT_SPLASH_HANDOFF_PATH = "/tmp/audiobookshelf-player-oled-starting"
 DEFAULT_BOOT_SPLASH_HANDOFF_SETTLE_SECONDS = 0.3
 DEFAULT_PLAYBACK_STATE_SAVE_SECONDS = 5.0
-DEFAULT_CONTROL_CLICK_MIN_INTERVAL_SECONDS = 0.045
+DEFAULT_CONTROL_CLICK_MIN_INTERVAL_SECONDS = 0.13   # each click starts a small program: max ~8 per second
 DEFAULT_SLEEP_CONFIRM_SECONDS = 30
 DEFAULT_ACTIVE_BRIGHTNESS_PERCENT = 100
 DEFAULT_RUNTIME_CONFIG_REFRESH_SECONDS = 1.0
@@ -701,7 +716,7 @@ def screen_saver_frame(
 
 def clock_screen_saver_text(now: datetime | None = None) -> str:
     current = now or datetime.now()
-    return current.strftime("%I:%M %p").lstrip("0")
+    return current.strftime("%H:%M")
 
 
 def screen_saver_words_for_mode(mode: str, books: list[Book], word: str = "chapter") -> tuple[str, ...]:
@@ -1038,6 +1053,82 @@ def handle_web_player_commands(
     return volume_percent, muted, changed, refresh_library
 
 
+class WakingInputQueue:
+    """The input queue; a knob turn or press also wakes the display loop at once."""
+
+    def __init__(self) -> None:
+        self._queue: queue.SimpleQueue[InputEvent] = queue.SimpleQueue()
+        self.wake = threading.Event()
+
+    def put(self, item: InputEvent) -> None:
+        self._queue.put(item)
+        self.wake.set()
+
+    def get_nowait(self) -> InputEvent:
+        return self._queue.get_nowait()
+
+    def get(self, block: bool = True, timeout: float | None = None) -> InputEvent:
+        return self._queue.get(block, timeout)
+
+    def empty(self) -> bool:
+        return self._queue.empty()
+
+
+def wait_for_input_or_timeout(shutdown: "Shutdown", events: Any, seconds: float, loop_started: float) -> None:
+    wake = getattr(events, "wake", None)
+    if wake is None:
+        sleep_until_shutdown(shutdown, seconds)
+        return
+    remaining = max(0.0, loop_started + seconds - time.monotonic())
+    if remaining > 0 and not shutdown.requested:
+        wake.wait(remaining)
+    wake.clear()
+    spare = loop_started + MIN_LOOP_SECONDS - time.monotonic()
+    if spare > 0:
+        time.sleep(spare)
+
+
+class WifiStatusPoller:
+    """Asks NetworkManager for the Wi-Fi state on a background thread.
+
+    nmcli can take a long time when NetworkManager is busy (reconnecting, scanning);
+    before, the display loop waited for it - every 5 seconds, without a time limit."""
+
+    def __init__(self, interval_seconds: float) -> None:
+        self.interval_seconds = interval_seconds
+        self.status: WifiStatus | None = None
+        self.saved_wifi = False
+        self._thread: threading.Thread | None = None
+
+    def refresh(self) -> None:
+        status = wifi_status(run_status_command)
+        saved = self.saved_wifi
+        if not status.connected:
+            saved = has_saved_home_wifi(run_status_command)
+        self.saved_wifi = saved
+        self.status = status
+
+    def start(self) -> None:
+        def run() -> None:
+            while True:
+                try:
+                    self.refresh()
+                except Exception as error:
+                    print(f"Wi-Fi status check failed: {error}")
+                time.sleep(self.interval_seconds)
+
+        self._thread = threading.Thread(target=run, daemon=True, name="chapter-wifi-status")
+        self._thread.start()
+
+
+def file_signature(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
 def run_oled_service(
     display: Sh1122Display,
     refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
@@ -1067,6 +1158,7 @@ def run_oled_service(
     spoken_navigation = SpokenNavigationFeedback(playback.set_spoken_navigation_ducked)
     announcer = SpokenNavigationFeedback(playback.set_spoken_navigation_ducked)
     battery_monitor = BatteryMonitor()
+    battery_monitor.detect_once()        # once at start; without a PiSugar never asked again
     battery_shutdown_at = 0.0
     amp_pin_failed = False
     last_sound_at = time.monotonic()
@@ -1078,11 +1170,15 @@ def run_oled_service(
         display.show(splash_frame())
         sleep_until_shutdown(shutdown, splash_seconds)
 
-        events: queue.SimpleQueue[InputEvent] = queue.SimpleQueue()
+        events = WakingInputQueue()
+        easter_egg_events: queue.SimpleQueue[str] = queue.SimpleQueue()
+        egg_player = easter_eggs.EasterEggPlayer()
         nav_input: NavigationRotaryInput | None = None
         if nav_input_enabled:
             try:
-                nav_input = NavigationRotaryInput(events, nav=nav_pins)
+                nav_input = NavigationRotaryInput(
+                    events, nav=nav_pins, on_long_hold=lambda: easter_egg_events.put("menu")
+                )
                 print(
                     "Navigation rotary enabled on "
                     f"CLK GPIO{nav_pins.clk}, DT GPIO{nav_pins.dt}, SW GPIO{nav_pins.sw}, "
@@ -1094,7 +1190,9 @@ def run_oled_service(
         volume_input: VolumeRotaryInput | None = None
         if volume_input_enabled:
             try:
-                volume_input = VolumeRotaryInput(events, volume=volume_pins)
+                volume_input = VolumeRotaryInput(
+                    events, volume=volume_pins, on_long_hold=lambda: easter_egg_events.put("volume")
+                )
                 print(
                     "Volume rotary enabled on "
                     f"CLK GPIO{volume_pins.clk}, DT GPIO{volume_pins.dt}, SW GPIO{volume_pins.sw}"
@@ -1134,13 +1232,11 @@ def run_oled_service(
         menu.set_startup_resume(load_player_state())
         books_error_frame: DisplayFrame | None = None
         cached_home_frame: DisplayFrame | None = None
-        cached_status: WifiStatus | None = None
         home_frame_loaded_at = 0.0
         last_home_load = 0.0
         book_refresh_started = False
         book_load_in_progress = False
         book_load_generation = 0
-        last_status_load = 0.0
         overlay_frame: DisplayFrame | None = None
         overlay_until = 0.0
         playback_loading = False
@@ -1154,9 +1250,14 @@ def run_oled_service(
         bluetooth_status_results: queue.SimpleQueue[BluetoothStatusResult] = queue.SimpleQueue()
         if startup_config.bluetooth_enabled:
             start_bluetooth_status_worker(bluetooth_status_results)
+        wifi_poller = WifiStatusPoller(status_refresh_seconds)
+        wifi_poller.start()
+        config_signature = file_signature(config_path())
+        update_signature: tuple[int, int] | None = (-1, -1)
         last_input_at = time.monotonic()
         last_loop_at = last_input_at
         last_runtime_config_load = last_input_at
+        last_full_config_load = last_input_at
         last_software_update_load = 0.0
         software_update_active = False
         software_update_display_ready = False
@@ -1183,10 +1284,13 @@ def run_oled_service(
                     last_health_log = now
                     log_health(playback)
                 if now - last_software_update_load >= DEFAULT_SOFTWARE_UPDATE_REFRESH_SECONDS:
-                    software_update_state = load_update_state()
-                    software_update_active = update_state_is_active(software_update_state)
-                    software_update_display_ready = software_update_state.display_ready
                     last_software_update_load = now
+                    signature = file_signature(update_state_path())
+                    if signature != update_signature:
+                        update_signature = signature
+                        software_update_state = load_update_state()
+                        software_update_active = update_state_is_active(software_update_state)
+                        software_update_display_ready = software_update_state.display_ready
                 if software_update_active:
                     drain_input_events(events)
                     spoken_navigation.cancel()
@@ -1214,6 +1318,17 @@ def run_oled_service(
                     continue
                 software_update_screen_visible = False
                 if now - last_runtime_config_load >= DEFAULT_RUNTIME_CONFIG_REFRESH_SECONDS:
+                    last_runtime_config_load = now
+                    signature = file_signature(config_path())
+                    if signature != config_signature or now - last_full_config_load >= CONFIG_RECHECK_SECONDS:
+                        config_signature = signature
+                        last_full_config_load = now
+                        config_changed = True
+                    else:
+                        config_changed = False
+                else:
+                    config_changed = False
+                if config_changed:
                     refreshed_config = load_config()
                     if refreshed_config.playback_speed != runtime_config.playback_speed:
                         try:
@@ -1443,6 +1558,29 @@ def run_oled_service(
                     request_poweroff()
                     battery_shutdown_at = now + 60.0
 
+                # Easter eggs: hold a knob for 5 seconds.
+                while True:
+                    try:
+                        egg = easter_egg_events.get_nowait()
+                    except queue.Empty:
+                        break
+                    menu.close_quick_menus()
+                    menu_changed = True
+                    last_input_at = now
+                    egg_player.play(
+                        egg,
+                        volume=easter_eggs.egg_volume(
+                            software_volume,
+                            software_muted,
+                            playback.headphone_volume_scale if headphones_on else 1.0,
+                        ),
+                        device=(
+                            playback.audio_output_device
+                            or ("headphones" if headphones_on else "")
+                        ),
+                    )
+                    print(f"Easter egg: {egg}")
+
                 # Amplifier: off while muted and - if enabled - while nothing is playing.
                 # That avoids the click when the audio stream starts or stops.
                 if (
@@ -1451,6 +1589,7 @@ def run_oled_service(
                     or playback_loading
                     or speech_active(spoken_navigation)
                     or speech_active(announcer)
+                    or egg_player.active
                 ):
                     last_sound_at = now
                 if runtime_config.amp_idle_off and amp_shutdown is None and not amp_pin_failed:
@@ -1460,7 +1599,7 @@ def run_oled_service(
                     except Exception as error:
                         amp_pin_failed = True
                         print(f"MAX98357 amp shutdown could not start: {error}")
-                amp_off = effective_muted(software_volume, software_muted) or headphones_on
+                amp_off = (effective_muted(software_volume, software_muted) and not egg_player.active) or headphones_on
                 if runtime_config.amp_idle_off and now - last_sound_at >= AMP_IDLE_OFF_SECONDS:
                     amp_off = True
                 try:
@@ -1667,12 +1806,10 @@ def run_oled_service(
                     menu.set_sleep_timer_state(manual_sleep_timer.choice, manual_sleep_timer.label)
                     menu_changed = True
 
-                if cached_status is None or now - last_status_load >= status_refresh_seconds:
-                    cached_status = wifi_status()
-                    if not cached_status.connected:
-                        saved_wifi = has_saved_home_wifi()
-                    last_status_load = now
-                status = cached_status
+                status = wifi_poller.status or WifiStatus(connected=False, message="Checking Wi-Fi")
+                saved_wifi = wifi_poller.saved_wifi
+                if status.connected and status.ssid != SETUP_HOTSPOT_SSID:
+                    egg_player.prefetch()           # fetch the easter egg sounds once, when online
                 startup_waiting = now - service_started_at < startup_network_grace_seconds
 
                 if overlay_frame is not None and now < overlay_until:
@@ -1698,7 +1835,7 @@ def run_oled_service(
                             bluetooth_connected,
                         )
                     )
-                    sleep_until_shutdown(shutdown, refresh_seconds)
+                    wait_for_input_or_timeout(shutdown, events, refresh_seconds, now)
                     continue
                 overlay_frame = None
 
@@ -1729,7 +1866,7 @@ def run_oled_service(
                                     bluetooth_connected,
                                 )
                             )
-                            sleep_until_shutdown(shutdown, refresh_seconds)
+                            wait_for_input_or_timeout(shutdown, events, refresh_seconds, now)
                             continue
                         menu.update_playback(playback.current_time, playback.is_playing)
                         if now - last_playback_state_save >= DEFAULT_PLAYBACK_STATE_SAVE_SECONDS:
@@ -1746,9 +1883,18 @@ def run_oled_service(
                         if menu.tick_home_return_timeout(loop_elapsed):
                             cached_home_frame = None
                             home_frame_loaded_at = now
+                    library_refresh_seconds = (
+                        LIBRARY_REFRESH_WHILE_PLAYING_SECONDS if playback.is_playing else home_refresh_seconds
+                    )
                     if (
                         not book_load_in_progress
-                        and (not book_refresh_started or now - last_home_load >= home_refresh_seconds)
+                        and (
+                            not book_refresh_started
+                            or (
+                                now - last_home_load >= library_refresh_seconds
+                                and now - last_input_at >= LIBRARY_REFRESH_INPUT_QUIET_SECONDS
+                            )
+                        )
                     ):
                         last_home_load = now
                         book_refresh_started = True
@@ -1823,7 +1969,7 @@ def run_oled_service(
                         bluetooth_connected,
                     )
                 )
-                sleep_until_shutdown(shutdown, refresh_seconds)
+                wait_for_input_or_timeout(shutdown, events, refresh_seconds, now)
             except Exception:
                 print("OLED service loop error:")
                 traceback.print_exc()

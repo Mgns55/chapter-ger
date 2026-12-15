@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -698,11 +699,13 @@ class NavigationRotaryInput:
         events: queue.SimpleQueue[InputEvent],
         nav: Ky040Pins = Ky040Pins(clk=5, dt=6, sw=13),
         nav_hold_seconds: int = 3,
+        on_long_hold=None,
     ) -> None:
         from gpiozero import Button
 
         self.events = events
         self.nav_hold_fired = False
+        self.long_hold = LongHoldTimer(on_long_hold, self.mark_hold_used)
         self.encoder = QuadratureInput(
             nav.clk,
             nav.dt,
@@ -718,12 +721,17 @@ class NavigationRotaryInput:
         )
         self.button.when_held = self.on_held
         self.button.when_released = self.on_released
+        self.button.when_pressed = self.long_hold.pressed
+
+    def mark_hold_used(self) -> None:
+        self.nav_hold_fired = True
 
     def on_held(self) -> None:
         self.nav_hold_fired = True
         self.events.put(InputEvent("nav_hold"))
 
     def on_released(self) -> None:
+        self.long_hold.released()
         if self.nav_hold_fired:
             self.nav_hold_fired = False
             return
@@ -736,11 +744,13 @@ class VolumeRotaryInput:
         events: queue.SimpleQueue[InputEvent],
         volume: Ky040Pins = Ky040Pins(clk=12, dt=16, sw=26),
         volume_hold_seconds: int = 10,
+        on_long_hold=None,
     ) -> None:
         from gpiozero import Button
 
         self.events = events
         self.volume_hold_fired = False
+        self.long_hold = LongHoldTimer(on_long_hold, self.mark_hold_used)
         self.encoder = QuadratureInput(
             volume.clk,
             volume.dt,
@@ -757,16 +767,56 @@ class VolumeRotaryInput:
 
         self.button.when_held = self.on_held
         self.button.when_released = self.on_released
+        self.button.when_pressed = self.long_hold.pressed
+
+    def mark_hold_used(self) -> None:
+        self.volume_hold_fired = True          # releasing must not toggle mute
 
     def on_held(self) -> None:
         self.volume_hold_fired = True
         self.events.put(InputEvent("show_ip"))
 
     def on_released(self) -> None:
+        self.long_hold.released()
         if self.volume_hold_fired:
             self.volume_hold_fired = False
             return
         self.events.put(InputEvent("volume_click"))
+
+
+EASTER_EGG_HOLD_SECONDS = 5.0
+
+
+class LongHoldTimer:
+    """Calls `on_fire` when a button stays pressed for 5 seconds (the easter eggs)."""
+
+    def __init__(self, on_fire, on_used=None, seconds: float = EASTER_EGG_HOLD_SECONDS) -> None:
+        self.on_fire = on_fire
+        self.on_used = on_used
+        self.seconds = seconds
+        self.timer: threading.Timer | None = None
+
+    def pressed(self) -> None:
+        if self.on_fire is None:
+            return
+        self.released()
+        self.timer = threading.Timer(self.seconds, self.fire)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def released(self) -> None:
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+
+    def fire(self) -> None:
+        self.timer = None
+        if self.on_used is not None:
+            self.on_used()
+        try:
+            self.on_fire()
+        except Exception as error:
+            print(f"Long hold action failed: {error}")
 
 
 class QuadratureInput:

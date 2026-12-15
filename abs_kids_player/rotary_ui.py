@@ -474,6 +474,13 @@ class ApplianceMenu:
     def quick_menu_available(self) -> bool:
         return self.headphones_available or len(self.profiles) >= 2
 
+    def close_quick_menus(self) -> None:
+        """Back to where the child was (a long hold first opens the quick menu)."""
+        if self.screen == Screen.PROFILE:
+            self.screen = self.profile_return_screen
+        elif self.screen == Screen.BLUETOOTH:
+            self.screen = self.bluetooth_return_screen
+
     def open_profile_menu(self) -> None:
         """Quick menu on a long press: speaker/headphones and profiles."""
         if self.screen != Screen.PROFILE:

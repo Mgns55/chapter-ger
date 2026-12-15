@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import time
+from contextlib import contextmanager
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -90,13 +92,24 @@ def queue_web_player_command(action: str, value: int | None = None, text: str = 
         created_at=time.time(),
         text=text,
     )
-    commands = read_command_data()
-    commands.append(asdict(command))
-    write_command_data(commands)
+    with commands_lock():
+        commands = read_command_data()
+        commands.append(asdict(command))
+        write_command_data(commands)
     return command
 
 
 def consume_web_player_commands() -> list[WebPlayerCommand]:
+    # Called ~7 times a second: only look at the file, never rewrite it when it is empty.
+    try:
+        if commands_path().stat().st_size <= 2:          # missing or "[]"
+            return []
+    except OSError:
+        return []
+    with commands_lock():
+        items = read_command_data()
+        if items:
+            write_command_data([])
     commands = [
         WebPlayerCommand(
             action=str(item.get("action", "")),
@@ -105,10 +118,9 @@ def consume_web_player_commands() -> list[WebPlayerCommand]:
             created_at=float(item.get("created_at") or 0),
             text=str(item.get("text", "")),
         )
-        for item in read_command_data()
+        for item in items
         if isinstance(item, dict)
     ]
-    write_command_data([])
     return [command for command in commands if command.action]
 
 
@@ -121,10 +133,40 @@ def read_command_data() -> list[dict[str, Any]]:
 
 
 def write_command_data(commands: list[dict[str, Any]]) -> None:
+    """Replace the file in one step, so a reader never sees half a file."""
     path = commands_path()
     ensure_storage_directory(path.parent)
-    path.write_text(json.dumps(commands, indent=2), encoding="utf-8")
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(commands, indent=2), encoding="utf-8")
+    finalize_storage_file(temporary)
+    os.replace(temporary, path)
     finalize_storage_file(path)
+
+
+@contextmanager
+def commands_lock():
+    """Setup page, Home Assistant bridge and player all touch the command file."""
+    handle = None
+    try:
+        path = commands_path()
+        ensure_storage_directory(path.parent)
+        lock_path = path.with_name(path.name + ".lock")
+        handle = open(lock_path, "a")
+        try:
+            finalize_storage_file(lock_path)
+        except OSError:
+            pass
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except OSError:
+        handle = None                  # no lock possible: carry on without one
+    try:
+        yield
+    finally:
+        if handle is not None:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+            finally:
+                handle.close()
 
 
 def status_path() -> Path:

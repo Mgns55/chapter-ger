@@ -234,7 +234,9 @@ class AudiobookshelfClient:
         data = self.request(
             "GET",
             f"/api/libraries/{library_id}/items",
-            query={"sort": "media.metadata.title", "minified": 0},
+            # minified: title, author, series, duration - without every file and chapter of
+            # every book (several MB for a big library, seconds of parsing on a small Pi)
+            query={"sort": "media.metadata.title", "minified": 1},
         )
         books: list[Book] = []
         series_keys: list[str] = []
@@ -465,7 +467,8 @@ def primary_series_from_metadata(metadata: dict[str, Any]) -> tuple[str, str]:
         return entries[0]
 
     legacy = str(metadata.get("seriesName") or "").strip()
-    match = re.match(r"^(.*?)\s+#\s*(\d+(?:\.\d+)?)\s*$", legacy)
+    # minified items: "Series #3" or, with several series, "Series #3, Other #1"
+    match = re.match(r"^(.*?)\s+#\s*(\d+(?:\.\d+)?)\s*(?:,|$)", legacy)
     if match:
         return match.group(1).strip(), normalized_series_sequence(match.group(2))
     return (legacy, "") if legacy else ("", "")

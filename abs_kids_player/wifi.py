@@ -36,19 +36,30 @@ def run_command(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, check=True, text=True)
 
 
+STATUS_COMMAND_TIMEOUT_SECONDS = 5.0
+
+
+def run_status_command(args: list[str]) -> subprocess.CompletedProcess:
+    """For quick status questions: a busy NetworkManager must never stall the player."""
+    return subprocess.run(args, capture_output=True, check=True, text=True,
+                          timeout=STATUS_COMMAND_TIMEOUT_SECONDS)
+
+
 def require_nmcli() -> None:
     if shutil.which("nmcli") is None:
         raise WifiError("NetworkManager nmcli command was not found.")
 
 
 def nmcli(args: list[str], runner: CommandRunner = run_command) -> subprocess.CompletedProcess:
-    if runner is run_command:
+    if runner in (run_command, run_status_command):
         require_nmcli()
     try:
         return runner(["nmcli", *args])
     except subprocess.CalledProcessError as error:
         details = (error.stderr or error.stdout or str(error)).strip()
         raise WifiError(details) from error
+    except subprocess.TimeoutExpired as error:
+        raise WifiError("NetworkManager did not answer in time.") from error
 
 
 def wifi_devices(runner: CommandRunner = run_command) -> list[WifiDevice]:

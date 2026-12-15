@@ -56,6 +56,19 @@ class GStreamerPlayback:
         self._audio_lock = threading.Lock()
         self._effective_volume = 0.5
         self._volume_requests = 0      # bumped on every change; a running fade stops for a newer one
+        # Volume fades run on their own thread: the display loop only sets the target and
+        # never waits for a fade (before, pause/play/ducking stopped the display ~0.35 s).
+        self._fade_cond = threading.Condition()
+        self._fade_pending = False
+        self._fade_settle = 0.0
+        self._fade_idle = threading.Event()
+        self._fade_idle.set()
+        self._fader: threading.Thread | None = None
+        # Switching to another audio file (end of a file, chapter jump across files) waits
+        # for the stream to start. That now happens in the background as well.
+        self.track_switching = False
+        self.track_switch_error = ""
+        self._generation = 0
         self.bluetooth_output_enabled = False
         self.audio_output_device = ""
         self.playback_rate = 1.0
@@ -67,6 +80,9 @@ class GStreamerPlayback:
 
     def start(self, session: PlaybackSession, client: AudiobookshelfClient) -> None:
         self.stop()
+        self._generation += 1
+        self.track_switching = False
+        self.track_switch_error = ""
         self.Gst = load_gstreamer()
         self.playbin = self.Gst.ElementFactory.make("playbin", "chapter-player")
         if self.playbin is None:
@@ -118,18 +134,30 @@ class GStreamerPlayback:
             self.volume_percent = clamp(percent, 0, 100)
         if muted is not None:
             self.muted = muted or self.volume_percent <= 0
+        if self.track_switching:
+            # a file is still loading in the background; it starts playing when ready
+            self.soft_paused = False
+            self.is_playing = True
+            self.apply_audio_state()
+            return
         resume_time = self.smart_resume_time() if self.soft_paused else None
         self.set_output_volume(PREROLL_VOLUME_FLOOR)
         if resume_time is not None:
+            # during the silent pause the stream kept running and may have reached the end
+            # of the file; that old "end" message must not skip to the next file now
+            self.discard_stale_end_of_stream()
             self.seek_without_sync(resume_time)
         self.soft_paused = False
         self.soft_pause_time = 0.0
         self.soft_paused_at = 0.0
+        if self.track_switching:
+            self.is_playing = True
+            self.apply_audio_state()
+            return
         self.playbin.set_state(self.Gst.State.PLAYING)
         self.is_playing = True
-        if resume_time is not None:
-            time.sleep(RESUME_SETTLE_SECONDS)
-        self.apply_audio_state()
+        # fade in after the seek has settled - on the fader thread, not here
+        self.apply_audio_state(settle=RESUME_SETTLE_SECONDS if resume_time is not None else 0.0)
         if sync:
             self.request_progress_sync()
 
@@ -161,11 +189,8 @@ class GStreamerPlayback:
             self.soft_paused_at = time.monotonic()
         new_index = self.track_index_for_time(self.current_time)
         if new_index != self.track_index:
-            was_playing = self.is_playing
-            self.track_index = new_index
-            self.load_current_track()
-            self.playbin.set_state(self.Gst.State.PLAYING if was_playing else self.Gst.State.PAUSED)
-        else:
+            self.switch_track_in_background(new_index)
+        elif not self.track_switching:
             self.seek_track(self.current_time - self.current_track.start_offset)
         self.request_progress_sync()
 
@@ -175,10 +200,48 @@ class GStreamerPlayback:
         self.current_time = min(max(current_time, 0), self.session.duration)
         new_index = self.track_index_for_time(self.current_time)
         if new_index != self.track_index:
-            self.track_index = new_index
-            self.load_current_track()
+            self.switch_track_in_background(new_index)
             return
-        self.seek_track(self.current_time - self.current_track.start_offset)
+        if not self.track_switching:
+            self.seek_track(self.current_time - self.current_track.start_offset)
+
+    def switch_track_in_background(self, index: int) -> None:
+        """Load another audio file without blocking the caller (the display loop).
+
+        Loading a streamed file waits until the server delivers it - up to 2 x 5 s.
+        The pipeline ends up PLAYING or PAUSED as `is_playing` says at that moment."""
+        if self.session is None or self.playbin is None:
+            return
+        self.track_index = index
+        self.track_switching = True
+        self.track_switch_error = ""
+        generation = self._generation
+
+        def run() -> None:
+            try:
+                self.load_current_track()
+                if generation == self._generation and self.playbin is not None and self.Gst is not None:
+                    self.playbin.set_state(self.Gst.State.PLAYING if self.is_playing else self.Gst.State.PAUSED)
+                    self.apply_audio_state()
+            except Exception as error:
+                if generation == self._generation:
+                    self.track_switch_error = str(error) or "Track could not be loaded."
+                    print(f"Track switch failed: {error}")
+            finally:
+                if generation == self._generation:
+                    self.track_switching = False
+
+        threading.Thread(target=run, daemon=True, name="chapter-track-switch").start()
+
+    def discard_stale_end_of_stream(self) -> None:
+        if self.playbin is None or self.Gst is None:
+            return
+        try:
+            bus = self.playbin.get_bus()
+            while bus.timed_pop_filtered(0, self.Gst.MessageType.EOS) is not None:
+                pass
+        except Exception:
+            pass
 
     def smart_resume_time(self) -> float:
         rewind = smart_resume_rewind_seconds(time.monotonic() - self.soft_paused_at)
@@ -187,7 +250,12 @@ class GStreamerPlayback:
     def poll(self) -> None:
         if self.playbin is None or self.Gst is None:
             return
-        if not self.is_playing:
+        if self.track_switch_error and not self.track_switching:
+            error = self.track_switch_error
+            self.track_switch_error = ""
+            self.stop()
+            raise PlaybackError(error)
+        if not self.is_playing or self.track_switching:
             return
         self.handle_bus_messages()
         if self.playbin is None or self.session is None or not self.is_playing:
@@ -295,6 +363,8 @@ class GStreamerPlayback:
         if self.playbin is None or self.Gst is None or self.session is None:
             return
 
+        if self.track_switching:
+            return          # the file being loaded starts at the new speed anyway
         if self.is_playing:
             success, position = self.playbin.query_position(self.Gst.Format.TIME)
             if success:
@@ -428,6 +498,12 @@ class GStreamerPlayback:
             if message is None:
                 return
             if message.type == self.Gst.MessageType.EOS:
+                if self.session is not None and self.track_index + 1 < len(self.session.tracks):
+                    # next file: load it in the background, the display keeps running
+                    self.current_time = self.session.tracks[self.track_index + 1].start_offset
+                    self.is_playing = True
+                    self.switch_track_in_background(self.track_index + 1)
+                    return
                 if not self.advance_within_session():
                     return
             elif message.type == self.Gst.MessageType.ERROR:
@@ -513,16 +589,43 @@ class GStreamerPlayback:
         self.spoken_navigation_ducked = ducked
         self.apply_audio_state()
 
-    def apply_audio_state(self) -> None:
+    def apply_audio_state(self, settle: float = 0.0) -> None:
+        """Fade to the volume the current state asks for. Returns at once: the fade runs
+        on the fader thread. `settle` waits that long first (after a seek)."""
         if self.playbin is None:
             return
-        self._volume_requests += 1
-        with self._audio_lock:
-            if self.playbin is None:
-                return
-            # Read the target only now: turning the knob quickly queues several calls,
-            # and each of them must go to the newest volume instead of replaying old steps.
-            self.fade_volume(self.target_effective_volume())
+        with self._fade_cond:
+            self._volume_requests += 1      # a running fade stops and continues to the new target
+            self._fade_settle = max(self._fade_settle, settle)
+            self._fade_pending = True
+            self._fade_idle.clear()
+            if self._fader is None or not self._fader.is_alive():
+                self._fader = threading.Thread(target=self._fader_loop, daemon=True, name="chapter-fader")
+                self._fader.start()
+            self._fade_cond.notify()
+
+    def wait_for_audio(self, timeout: float = 2.0) -> bool:
+        """Wait until queued volume changes are done (tests, shutdown)."""
+        return self._fade_idle.wait(timeout)
+
+    def _fader_loop(self) -> None:
+        while True:
+            with self._fade_cond:
+                while not self._fade_pending:
+                    self._fade_idle.set()
+                    self._fade_cond.wait()
+                self._fade_pending = False
+                settle = self._fade_settle
+                self._fade_settle = 0.0
+            try:
+                if settle > 0:
+                    time.sleep(settle)
+                with self._audio_lock:
+                    if self.playbin is not None:
+                        # read the target only now: quick knob turns all go to the newest value
+                        self.fade_volume(self.target_effective_volume())
+            except Exception as error:
+                print(f"Volume fade failed: {error}")
 
     def set_output_volume(self, value: float) -> None:
         if self.playbin is None:
@@ -542,10 +645,13 @@ class GStreamerPlayback:
         return target
 
     def fade_volume(self, target: float) -> None:
+        playbin = self.playbin
+        if playbin is None:
+            return
         target = min(max(target, 0.0), MAX_EFFECTIVE_VOLUME)
         start = self._effective_volume
         if abs(start - target) < 0.01:
-            self.playbin.set_property("volume", target)
+            playbin.set_property("volume", target)
             self._effective_volume = target
             return
 
@@ -553,7 +659,7 @@ class GStreamerPlayback:
         request = self._volume_requests
         for step in range(1, VOLUME_FADE_STEPS + 1):
             value = start + (target - start) * (step / VOLUME_FADE_STEPS)
-            self.playbin.set_property("volume", value)
+            playbin.set_property("volume", value)
             self._effective_volume = value
             if self._volume_requests != request:     # a newer volume is waiting: continue from here
                 return

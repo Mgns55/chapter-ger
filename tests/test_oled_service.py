@@ -725,7 +725,7 @@ class OledServiceTest(unittest.TestCase):
         )
 
         self.assertEqual(frame.mode, SCREEN_SAVER_CLOCK)
-        self.assertRegex(frame.clock_text, r"^\d{1,2}:\d{2} [AP]M$")
+        self.assertRegex(frame.clock_text, r"^\d{2}:\d{2}$")
 
     def test_screen_saver_words_for_books_uses_library_titles(self) -> None:
         books = [
@@ -746,11 +746,11 @@ class OledServiceTest(unittest.TestCase):
         )
         self.assertEqual(screen_saver_words_for_mode(SCREEN_SAVER_BOOKS, []), ("chapter",))
 
-    def test_clock_screen_saver_text_uses_am_pm(self) -> None:
+    def test_clock_screen_saver_text_uses_24_hours(self) -> None:
         from datetime import datetime
 
-        self.assertEqual(clock_screen_saver_text(datetime(2026, 6, 9, 7, 5)), "7:05 AM")
-        self.assertEqual(clock_screen_saver_text(datetime(2026, 6, 9, 19, 5)), "7:05 PM")
+        self.assertEqual(clock_screen_saver_text(datetime(2026, 6, 9, 7, 5)), "07:05")
+        self.assertEqual(clock_screen_saver_text(datetime(2026, 6, 9, 19, 5)), "19:05")
 
     def test_screen_saver_word_specs_move_chapter_words(self) -> None:
         first = screen_saver_word_specs(frame_index=10, width=256, height=64)

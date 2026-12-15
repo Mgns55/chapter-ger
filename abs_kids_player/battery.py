@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -97,7 +99,11 @@ def percent_from_voltage(voltage_mv: int) -> int:
 
 
 class BatteryMonitor:
-    """Polls the battery and decides when to warn and when to shut down."""
+    """Polls the battery and decides when to warn and when to shut down.
+
+    With `detect_once()` (the player does this at start) the board is looked for a single
+    time: without a PiSugar nothing is ever polled again, and with one the readings come
+    from a background thread, so the display loop never waits for I2C."""
 
     def __init__(self, battery: PiSugarBattery | None = None, poll_seconds: float = 30.0) -> None:
         self.battery = battery or PiSugarBattery()
@@ -107,13 +113,52 @@ class BatteryMonitor:
         self.warned = False
         self.misses = 0
         self.critical_readings = 0
+        self.present: bool | None = None          # None: not detected yet (direct polling)
+        self._latest: BatteryStatus | None = None
+        self._latest_seq = 0
+        self._handled_seq = 0
+        self._latest_misses = 0
+
+    def detect_once(self, background: bool = True) -> bool:
+        status = self.battery.read()
+        self.present = status is not None
+        if not self.present:
+            print("Battery: no PiSugar found, battery display off")
+            return False
+        print(f"Battery: PiSugar found ({status.percent} %)")
+        self._store(status)
+        if background:
+            threading.Thread(target=self._poll_forever, daemon=True, name="chapter-battery").start()
+        return True
+
+    def _store(self, status: BatteryStatus | None) -> None:
+        self._latest = status
+        self._latest_misses = self._latest_misses + 1 if status is None else 0
+        self._latest_seq += 1
+
+    def _poll_forever(self) -> None:
+        while True:
+            time.sleep(self.poll_seconds)
+            try:
+                self._store(self.battery.read())
+            except Exception as error:
+                print(f"Battery read failed: {error}")
 
     def update(self, now: float) -> str:
         """Returns "" , "warn" (once per discharge) or "shutdown"."""
+        if self.present is False:
+            return ""
+        if self.present:
+            if self._latest_seq == self._handled_seq:
+                return ""
+            self._handled_seq = self._latest_seq
+            return self._process(self._latest)
         if now - self.last_poll < self.poll_seconds:
             return ""
         self.last_poll = now
-        status = self.battery.read()
+        return self._process(self.battery.read())
+
+    def _process(self, status: BatteryStatus | None) -> str:
         if status is None:
             self.misses += 1
             if self.misses >= 3:          # board removed or I2C off

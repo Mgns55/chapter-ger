@@ -161,6 +161,29 @@ class BatteryTest(unittest.TestCase):
         self.assertEqual(monitor.update(4), "shutdown")
         self.assertEqual(monitor.display_state, (4, False))
 
+    def test_detected_once_without_board_never_polls_again(self):
+        calls = []
+        battery = PiSugarBattery(runner=lambda a: None)
+        battery.read = lambda: calls.append(1)
+        monitor = BatteryMonitor(battery, poll_seconds=0)
+        self.assertFalse(monitor.detect_once(background=False))
+        for now in range(1, 50):
+            self.assertEqual(monitor.update(now), "")
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(monitor.display_state)
+
+    def test_detected_board_uses_background_readings(self):
+        readings = iter([BatteryStatus(80, False), BatteryStatus(14, False)])
+        battery = PiSugarBattery(runner=lambda a: None)
+        battery.read = lambda: next(readings)
+        monitor = BatteryMonitor(battery, poll_seconds=0)
+        self.assertTrue(monitor.detect_once(background=False))
+        self.assertEqual(monitor.update(1), "")
+        self.assertEqual(monitor.display_state, (80, False))
+        self.assertEqual(monitor.update(2), "")          # no new reading, no I2C call
+        monitor._store(battery.read())                    # what the thread does
+        self.assertEqual(monitor.update(3), "warn")
+
 
 class ListeningLogTest(unittest.TestCase):
     def test_record_and_summarize(self):
@@ -363,6 +386,7 @@ class VolumeFollowsKnobTest(unittest.TestCase):
             threads.append(thread)
         for thread in threads:
             thread.join()
+        playback.wait_for_audio()
         elapsed = real_time.monotonic() - started
         self.assertLess(elapsed, 3 * VOLUME_FADE_SECONDS)    # used to be ~10 fades in a row
         self.assertAlmostEqual(playback._effective_volume, playback.target_effective_volume())

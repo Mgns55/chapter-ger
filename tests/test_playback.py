@@ -142,6 +142,7 @@ class PlaybackTest(unittest.TestCase):
         with patch("abs_kids_player.playback.load_gstreamer", return_value=FakeGst()):
             with patch("abs_kids_player.playback.time.sleep"):
                 playback.start(session, FakeClient())
+                playback.wait_for_audio()
 
         self.assertAlmostEqual(playback.playbin.volume_values[0], PREROLL_VOLUME_FLOOR)
         self.assertEqual(playback.playbin.states[0], FakeGst.State.NULL)
@@ -249,6 +250,7 @@ class PlaybackTest(unittest.TestCase):
         playback.playbin = FakePlaybin()
 
         playback.set_volume_state(75, muted=False)
+        playback.wait_for_audio()
 
         self.assertEqual(playback.volume_percent, 75)
         self.assertFalse(playback.muted)
@@ -262,8 +264,10 @@ class PlaybackTest(unittest.TestCase):
 
         with patch("abs_kids_player.playback.time.sleep"):
             playback.set_spoken_navigation_ducked(True)
+            playback.wait_for_audio()
             ducked_volume = playback.playbin.properties["volume"]
             playback.set_spoken_navigation_ducked(False)
+            playback.wait_for_audio()
 
         self.assertAlmostEqual(ducked_volume, volume_amplitude(75) * SPOKEN_NAVIGATION_DUCK_FACTOR)
         self.assertAlmostEqual(playback.playbin.properties["volume"], volume_amplitude(75))
@@ -273,6 +277,7 @@ class PlaybackTest(unittest.TestCase):
         playback.playbin = FakePlaybin()
 
         playback.set_volume_state(75, muted=True)
+        playback.wait_for_audio()
 
         self.assertEqual(playback.volume_percent, 75)
         self.assertTrue(playback.muted)
@@ -284,6 +289,7 @@ class PlaybackTest(unittest.TestCase):
         playback.playbin = FakePlaybin()
 
         playback.set_volume_state(0, muted=False)
+        playback.wait_for_audio()
 
         self.assertTrue(playback.muted)
         self.assertEqual(playback.playbin.properties["volume"], 0.0)
@@ -293,6 +299,7 @@ class PlaybackTest(unittest.TestCase):
         playback.playbin = FakePlaybin(reject_mute=True)
 
         playback.set_volume_state(40, muted=False)
+        playback.wait_for_audio()
 
         self.assertAlmostEqual(playback.playbin.properties["volume"], volume_amplitude(40))
         self.assertNotIn("mute", playback.playbin.properties)
@@ -309,6 +316,7 @@ class PlaybackTest(unittest.TestCase):
 
         with patch("abs_kids_player.playback.time.sleep"):
             playback.pause(sync=False)
+            playback.wait_for_audio()
 
         self.assertFalse(playback.is_playing)
         self.assertTrue(playback.soft_paused)
@@ -327,6 +335,7 @@ class PlaybackTest(unittest.TestCase):
 
         with patch("abs_kids_player.playback.time.sleep"):
             playback.resume(sync=False)
+            playback.wait_for_audio()
 
         self.assertTrue(playback.is_playing)
         self.assertEqual(playback.playbin.states[-1], FakeGst.State.PLAYING)
@@ -357,6 +366,7 @@ class PlaybackTest(unittest.TestCase):
                 playback.pause(sync=False)
                 playback.current_time = 100
                 playback.resume(sync=False)
+                playback.wait_for_audio()
 
         self.assertTrue(playback.is_playing)
         self.assertFalse(playback.soft_paused)
@@ -381,6 +391,7 @@ class PlaybackTest(unittest.TestCase):
                 playback.pause(sync=False)
                 playback.current_time = 100
                 playback.resume(sync=False)
+                playback.wait_for_audio()
 
         self.assertEqual(playback.current_time, 42)
         self.assertEqual(playback.playbin.seeks[-1], (FakeGst.Format.TIME, 3, 42))
@@ -404,6 +415,7 @@ class PlaybackTest(unittest.TestCase):
 
         with patch("abs_kids_player.playback.time.sleep"):
             playback.resume(sync=False, percent=50, muted=False)
+            playback.wait_for_audio()
 
         self.assertEqual(playback.playbin.volume_values[0], PREROLL_VOLUME_FLOOR)
         self.assertEqual(playback.playbin.states[-1], FakeGst.State.PLAYING)
@@ -422,6 +434,7 @@ class PlaybackTest(unittest.TestCase):
 
         with patch("abs_kids_player.playback.time.sleep"):
             playback.pause(sync=False)
+            playback.wait_for_audio()
 
         self.assertGreater(len(playback.playbin.volume_values), 1)
         self.assertEqual(playback.playbin.volume_values[-1], 0.0)

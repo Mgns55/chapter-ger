@@ -5,17 +5,22 @@ import hmac
 import html
 import shutil
 import json
+import re
 import secrets
+import socket
+import urllib.request
 import subprocess
 import threading
 import time
 from dataclasses import replace
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from . import i18n
+from . import web_ui
 from . import __version__
 from .audio_cache import AudioCache, cache_dir as audio_cache_dir
 from .listening_log import summarize as summarize_listening
@@ -89,7 +94,20 @@ PLAYER_EVENT_TIME_SECONDS = 1.0
 PLAYER_EVENT_HEARTBEAT_SECONDS = 10.0
 MAX_POST_BODY_BYTES = 64 * 1024
 CSRF_FIELD_NAME = "csrf_token"
-LOGO_PATH = Path(__file__).resolve().parent / "assets" / "chapter-logo.png"
+ASSET_DIR = Path(__file__).resolve().parent / "assets"
+LOGO_PATH = ASSET_DIR / "chapter-logo.png"
+APP_ICONS = {
+    "/assets/icon-192.png": "icon-192.png",
+    "/assets/icon-512.png": "icon-512.png",
+    "/assets/icon-maskable-512.png": "icon-maskable-512.png",
+    "/assets/apple-touch-icon.png": "apple-touch-icon.png",
+    "/apple-touch-icon.png": "apple-touch-icon.png",
+}
+COVER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+COVER_CACHE_ITEMS = 6
+COVER_TIMEOUT_SECONDS = 6
+_cover_cache: dict[str, tuple[bytes, str]] = {}
+_cover_lock = threading.Lock()
 APP_TITLE = "Franz und Franz Pro"
 
 
@@ -97,1103 +115,84 @@ PAGE = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="chapter-csrf-token" content="{csrf_token}">
+  <meta name="theme-color" content="#f4f1f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e0916" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="{device_name}">
+  <meta name="application-name" content="{device_name}">
   <title>Franz und Franz Pro</title>
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/assets/chapter-logo.png">
-  <style>
-    body {{
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      margin: 0;
-      min-height: 100vh;
-      background: #edf1ef;
-      color: #1f292b;
-    }}
-    main {{
-      width: min(92vw, 780px);
-      margin: 28px auto 48px;
-    }}
-    .app-header {{
-      display: flex;
-      justify-content: space-between;
-      gap: 24px;
-      align-items: center;
-      padding: 0 2px;
-    }}
-    .app-brand {{
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      min-width: 0;
-    }}
-    .app-logo {{
-      width: 84px;
-      height: 63px;
-      flex: 0 0 auto;
-      object-fit: contain;
-    }}
-    .app-intro {{
-      max-width: 500px;
-      margin: 0;
-      font-size: 0.95rem;
-    }}
-    .tabs {{
-      display: flex;
-      gap: 4px;
-      margin-top: 22px;
-      padding: 4px;
-      overflow-x: auto;
-      border: 1px solid #cfd9d6;
-      border-radius: 8px;
-      background: #f8faf9;
-      scrollbar-width: none;
-    }}
-    .tabs::-webkit-scrollbar {{ display: none; }}
-    .tab-button {{
-      width: auto;
-      min-width: 68px;
-      min-height: 42px;
-      flex: 1 0 auto;
-      margin: 0;
-      padding: 8px 4px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: #586467;
-      font-size: 0.8rem;
-      font-weight: 750;
-      cursor: pointer;
-    }}
-    .tab-button:hover {{
-      background: #e9efed;
-      color: #1f292b;
-    }}
-    .tab-button.is-active {{
-      background: #234f50;
-      color: #fff;
-      box-shadow: 0 2px 7px rgba(26, 58, 59, 0.2);
-    }}
-    .tab-button:focus-visible,
-    button:focus-visible,
-    input:focus-visible,
-    select:focus-visible {{
-      outline: 3px solid #e8ad55;
-      outline-offset: 2px;
-    }}
-    .tab-panel {{
-      margin-top: 14px;
-    }}
-    .tab-panel[hidden] {{
-      display: none;
-    }}
-    .connection-grid {{
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 14px;
-    }}
-    .card {{
-      background: #fff;
-      border: 1px solid #d7dfdc;
-      border-radius: 8px;
-      padding: 24px;
-      margin: 0;
-      box-shadow: 0 10px 28px rgba(30, 49, 48, 0.09);
-    }}
-    h1 {{ margin: 0; font-size: 1.75rem; line-height: 1.15; }}
-    h2 {{ margin: 0 0 14px; font-size: 1.05rem; }}
-    p {{ color: #5d686b; line-height: 1.45; }}
-    label {{ display: block; margin-top: 16px; font-weight: 700; }}
-    input {{
-      box-sizing: border-box;
-      width: 100%;
-      min-height: 44px;
-      margin-top: 6px;
-      padding: 8px 10px;
-      border: 1px solid #b9c5c2;
-      border-radius: 6px;
-      font: inherit;
-    }}
-    button {{
-      width: 100%;
-      min-height: 48px;
-      margin-top: 22px;
-      border: 0;
-      border-radius: 6px;
-      background: #2e7d79;
-      color: #fff;
-      font: inherit;
-      font-weight: 800;
-      cursor: pointer;
-    }}
-    button:hover {{
-      background: #256c68;
-    }}
-    button:disabled {{
-      cursor: wait;
-      opacity: 0.65;
-    }}
-    .playback-form button {{
-      margin-top: 12px;
-    }}
-    .volume-form {{
-      margin-top: 12px;
-      display: grid;
-      grid-template-columns: 28px 1fr 52px;
-      gap: 10px;
-      align-items: center;
-    }}
-    .volume-icon {{
-      color: #20242a;
-      font-size: 1.2rem;
-      text-align: center;
-      line-height: 1;
-    }}
-    .volume-percent {{
-      color: #20242a;
-      font-weight: 800;
-      text-align: left;
-      white-space: nowrap;
-    }}
-    .volume-slider {{
-      padding: 0;
-      margin-top: 0;
-      min-height: 44px;
-      border: 0;
-      border-radius: 0;
-      accent-color: #2e7d79;
-    }}
-    .message {{
-      padding: 12px;
-      border-radius: 6px;
-      margin: 16px 0 0;
-      background: #eef7f5;
-      color: #164b47;
-    }}
-    .error {{
-      background: #fbebeb;
-      color: #842020;
-    }}
-    .hint {{
-      font-size: 0.92rem;
-    }}
-    .settings-list {{
-      margin-top: 12px;
-      border: 1px solid #dfe6e3;
-      border-radius: 8px;
-      overflow: hidden;
-    }}
-    .settings-row {{
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 16px;
-      align-items: center;
-      padding: 12px;
-      border-top: 1px solid #dfe6e3;
-    }}
-    .settings-row:first-child {{ border-top: 0; }}
-    .setting-name {{
-      font-weight: 800;
-    }}
-    .setting-state {{
-      color: #59616d;
-      font-size: 0.88rem;
-      margin-top: 3px;
-    }}
-    .toggle-form {{
-      margin: 0;
-    }}
-    .toggle-button {{
-      position: relative;
-      width: 54px;
-      height: 30px;
-      min-height: 30px;
-      margin: 0;
-      padding: 0;
-      display: block;
-      box-sizing: border-box;
-      border-radius: 999px;
-      background: #a9aea9;
-      overflow: hidden;
-    }}
-    .toggle-button::after {{
-      content: "";
-      position: absolute;
-      top: 4px;
-      left: 4px;
-      width: 22px;
-      height: 22px;
-      border-radius: 50%;
-      background: #fff;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
-    }}
-    .toggle-button.is-on {{
-      background: #2e7d79;
-    }}
-    .toggle-button.is-on::after {{
-      left: 28px;
-    }}
-    .select-form {{
-      display: flex;
-      gap: 8px;
-      align-items: center;
-      margin: 0;
-    }}
-    .settings-select {{
-      min-width: 150px;
-      border: 1px solid #d8d0c5;
-      border-radius: 8px;
-      padding: 8px 10px;
-      background: #fff;
-      color: #1f2933;
-      font: inherit;
-    }}
-    .screen-saver-settings-form {{
-      grid-column: 1 / -1;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) auto;
-      gap: 8px;
-      align-items: end;
-      margin: 2px 0 0;
-    }}
-    .screen-saver-settings-form label {{
-      margin: 0;
-      color: #59616d;
-      font-size: 0.82rem;
-    }}
-    .screen-saver-settings-form .settings-select {{
-      width: 100%;
-      min-width: 0;
-      margin-top: 4px;
-    }}
-    .settings-number {{
-      width: 76px;
-      min-height: 38px;
-      margin: 0;
-      padding: 7px 8px;
-    }}
-    .sleep-timer-content {{
-      min-width: 0;
-    }}
-    .sleep-timer-duration-form {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-      margin: 10px 0 0;
-      color: #59616d;
-      font-size: 0.88rem;
-    }}
-    .sleep-timer-duration-form .settings-number {{
-      width: 68px;
-    }}
-    .small-button {{
-      width: auto;
-      min-height: 36px;
-      padding: 8px 12px;
-      border-radius: 8px;
-      white-space: nowrap;
-    }}
-    .secondary {{
-      background: #e8eeec;
-      color: #20242a;
-    }}
-    .secondary:hover {{
-      background: #dce6e2;
-    }}
-    .podcast-form {{
-      margin-top: 12px;
-    }}
-    .podcast-table {{
-      display: grid;
-      gap: 10px;
-    }}
-    .podcast-row {{
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 10px;
-      align-items: end;
-      padding: 10px;
-      border: 1px solid #dfe6e3;
-      border-radius: 8px;
-      background: #f8faf9;
-    }}
-    .podcast-row input {{
-      margin-top: 0;
-    }}
-    .podcast-meta {{
-      color: #59616d;
-      font-size: 0.84rem;
-      margin-top: 5px;
-    }}
-    .podcast-actions {{
-      display: flex;
-      gap: 10px;
-      align-items: center;
-      justify-content: space-between;
-      margin-top: 12px;
-    }}
-    .podcast-actions button {{
-      margin-top: 0;
-    }}
-    .podcast-save-button {{
-      width: auto;
-      min-width: 132px;
-    }}
-    .system-actions {{
-      border: 1px solid #dfe6e3;
-      border-radius: 8px;
-      overflow: hidden;
-    }}
-    .system-version {{
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 16px;
-      margin-bottom: 16px;
-      padding: 14px 16px;
-      border: 1px solid #dfe6e3;
-      border-radius: 8px;
-      background: #f8faf9;
-    }}
-    .system-version-label {{
-      color: #59616d;
-      font-size: 0.9rem;
-    }}
-    .system-version-number {{
-      display: block;
-      margin-top: 2px;
-      font-size: 1.05rem;
-    }}
-    .system-update-status {{
-      display: block;
-      margin-top: 3px;
-      color: #59616d;
-      font-size: 0.82rem;
-      font-weight: 400;
-    }}
-    .system-update-description {{
-      margin: 5px 0 0;
-      font-size: 0.9rem;
-    }}
-    .system-version > button {{
-      width: auto;
-      min-width: 112px;
-      min-height: 40px;
-      margin: 0;
-      padding: 8px 14px;
-    }}
-    .system-version > .confirmation-panel {{
-      grid-column: 1 / -1;
-    }}
-    .system-action {{
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 14px;
-      align-items: center;
-      padding: 16px;
-      border-top: 1px solid #dfe6e3;
-    }}
-    .system-action:first-child {{
-      border-top: 0;
-    }}
-    .system-action h3 {{
-      margin: 0;
-      font-size: 1rem;
-    }}
-    .system-action p {{
-      margin: 5px 0 0;
-      font-size: 0.9rem;
-    }}
-    .system-action > button {{
-      width: auto;
-      min-width: 112px;
-      min-height: 40px;
-      margin: 0;
-      padding: 8px 14px;
-    }}
-    .danger-button {{
-      background: #a33a3a;
-    }}
-    .danger-button:hover {{
-      background: #872f2f;
-    }}
-    .confirmation-panel {{
-      grid-column: 1 / -1;
-      padding: 14px;
-      border: 1px solid #e5c6c6;
-      border-radius: 6px;
-      background: #fff7f7;
-    }}
-    .confirmation-panel.update-confirmation {{
-      border-color: #b9d4d0;
-      background: #f2f8f7;
-    }}
-    .confirmation-panel[hidden] {{
-      display: none;
-    }}
-    .confirmation-panel strong {{
-      display: block;
-    }}
-    .confirmation-actions {{
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-      margin-top: 12px;
-    }}
-    .confirmation-actions form {{
-      margin: 0;
-    }}
-    .confirmation-actions button {{
-      width: auto;
-      min-width: 96px;
-      min-height: 38px;
-      margin: 0;
-      padding: 8px 12px;
-    }}
-    .sr-only {{
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }}
-    .status {{
-      display: grid;
-      grid-template-columns: 1fr;
-      border: 1px solid #dfe6e3;
-      border-radius: 8px;
-      overflow: hidden;
-    }}
-    .status-row {{
-      display: grid;
-      grid-template-columns: minmax(140px, 180px) minmax(0, 1fr);
-      gap: 16px;
-      align-items: start;
-      padding: 14px 16px;
-      border-top: 1px solid #dfe6e3;
-    }}
-    .status-row:first-child {{ border-top: 0; }}
-    .status-row:last-child {{
-      padding: 16px;
-    }}
-    .status-label {{
-      color: #59616d;
-      font-size: 0.88rem;
-    }}
-    .status-value {{
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }}
-    .status-value strong {{
-      font-weight: 800;
-    }}
-    .now-playing-title {{
-      font-weight: 800;
-    }}
-    .now-playing-meta {{
-      color: #59616d;
-      font-size: 0.92rem;
-      margin-top: 4px;
-    }}
-    .hidden {{ display: none; }}
-    .ok {{ color: #176c4f; }}
-    .bad {{ color: #9b2c2c; }}
-    code {{ background: #f1f1f1; padding: 2px 4px; border-radius: 4px; }}
-    @media (max-width: 680px) {{
-      main {{
-        width: min(94vw, 520px);
-        margin-top: 20px;
-      }}
-      .app-header {{
-        display: block;
-      }}
-      .app-intro {{
-        margin-top: 8px;
-      }}
-      .connection-grid {{
-        grid-template-columns: 1fr;
-      }}
-      .card {{
-        padding: 18px;
-      }}
-      .status {{
-        grid-template-columns: 1fr;
-      }}
-      .status-row,
-      .status-row:first-child {{
-        grid-template-columns: 1fr;
-        gap: 3px;
-        border-top: 1px solid #dfe6e3;
-      }}
-      .status-row:first-child {{
-        border-top: 0;
-      }}
-      .screen-saver-settings-form {{
-        grid-template-columns: 1fr;
-      }}
-      .podcast-row {{
-        grid-template-columns: 1fr;
-      }}
-      .podcast-row .small-button {{
-        width: 100%;
-      }}
-      .system-action {{
-        grid-template-columns: 1fr;
-      }}
-      .system-action > button {{
-        width: 100%;
-      }}
-      .system-version {{
-        grid-template-columns: 1fr;
-      }}
-      .system-version > button {{
-        width: 100%;
-      }}
-      .confirmation-actions {{
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-      }}
-      .confirmation-actions button {{
-        width: 100%;
-      }}
-    }}
-  </style>
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <style>{styles}</style>
 </head>
-<body>
-  <main>
-    <header class="app-header">
-      <div class="app-brand">
-        <img class="app-logo" src="/assets/chapter-logo.png" width="84" height="63" alt="">
-        <h1>Franz und Franz Pro</h1>
+<body data-tab="overview">
+  <header class="topbar">
+    <div class="app-brand">
+      <img class="app-logo" src="/assets/chapter-logo.png" width="40" height="30" alt="">
+      <div class="app-name">
+        <h1 class="sr-only">Franz und Franz Pro</h1>
+        <strong>{device_name}</strong>
+        <span>{device_subtitle}</span>
       </div>
-    </header>
+    </div>
+    <div class="status-pills">
+      {battery_pill}
+      {wifi_pill}
+    </div>
+  </header>
+  <main class="app-main">
     {message}
-    <nav class="tabs" role="tablist" aria-label="Player administration">
-      <button class="tab-button is-active" id="tab-overview" type="button" role="tab" aria-selected="true" aria-controls="panel-overview" data-tab-target="overview">Overview</button>
-      <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab-target="settings">Settings</button>
-      <button class="tab-button" id="tab-podcasts" type="button" role="tab" aria-selected="false" aria-controls="panel-podcasts" tabindex="-1" data-tab-target="podcasts">Podcasts</button>
-      <button class="tab-button" id="tab-connections" type="button" role="tab" aria-selected="false" aria-controls="panel-connections" tabindex="-1" data-tab-target="connections">Setup</button>
-      <button class="tab-button" id="tab-system" type="button" role="tab" aria-selected="false" aria-controls="panel-system" tabindex="-1" data-tab-target="system">System</button>
-    </nav>
-    <div class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" data-tab-panel="overview">
+    <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" data-tab-panel="overview">
       {status_panel}
+    </section>
+    <section class="tab-panel" id="panel-listening" role="tabpanel" aria-labelledby="tab-listening" data-tab-panel="listening" hidden>
+      <h2 class="page-title">Listening time</h2>
       {listening_card}
-    </div>
-    <div class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-tab-panel="settings" hidden>
+    </section>
+    <section class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-tab-panel="settings" hidden>
+      <h2 class="page-title">Settings</h2>
       {settings_card}
-    </div>
-    <div class="tab-panel" id="panel-podcasts" role="tabpanel" aria-labelledby="tab-podcasts" data-tab-panel="podcasts" hidden>
       {podcasts_card}
-    </div>
-    <div class="tab-panel connection-grid" id="panel-connections" role="tabpanel" aria-labelledby="tab-connections" data-tab-panel="connections" hidden>
+    </section>
+    <section class="tab-panel" id="panel-connections" role="tabpanel" aria-labelledby="tab-connections" data-tab-panel="connections" hidden>
+      <h2 class="page-title">Connections</h2>
       {wifi_card}
-      <section class="card" aria-labelledby="audiobookshelf-heading">
-        <h2 id="audiobookshelf-heading">Audiobookshelf</h2>
-        <p class="hint">The password is sent only to your Audiobookshelf server. This player stores the returned user token.</p>
-        <form method="post" action="/login">
-          {csrf_input}
-          <label for="server_url">Audiobookshelf server URL</label>
-          <input id="server_url" name="server_url" value="{server_url}" placeholder="https://books.example.com" required>
-
-          <label for="username">Username</label>
-          <input id="username" name="username" autocomplete="username" required>
-
-          <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required>
-
-          <label for="profile_name">Profile name (optional)</label>
-          <input id="profile_name" name="profile_name" placeholder="e.g. a child's name">
-
-          <button type="submit">Log In Player</button>
-        </form>
-      </section>
+      {audiobookshelf_card}
       {profiles_card}
       {mqtt_card}
-    </div>
-    <div class="tab-panel" id="panel-system" role="tabpanel" aria-labelledby="tab-system" data-tab-panel="system" hidden>
+      {bluetooth_card}
+    </section>
+    <section class="tab-panel" id="panel-system" role="tabpanel" aria-labelledby="tab-system" data-tab-panel="system" hidden>
+      <h2 class="page-title">System</h2>
       {system_card}
-    </div>
+    </section>
   </main>
-  <script>
-    var volumeSlider = document.querySelector("[data-volume-slider]");
-    var volumePercent = document.querySelector("[data-volume-percent]");
-    var playbackForm = document.querySelector("[data-playback-form]");
-    var podcastRows = document.querySelector("[data-podcast-rows]");
-    var addPodcastRowButton = document.querySelector("[data-add-podcast-row]");
-    var tabButtons = document.querySelectorAll("[data-tab-target]");
-    var tabPanels = document.querySelectorAll("[data-tab-panel]");
-    var confirmationTriggers = document.querySelectorAll("[data-confirm-trigger]");
-    var confirmationPanels = document.querySelectorAll("[data-confirm-panel]");
-    var volumeTimer = null;
-    var latestPlayerStatus = null;
-    var pendingPlaybackAction = null;
-    var sseStatusReceived = false;
-    var sseFallbackTimer = null;
-    var fallbackPollTimer = null;
-    var systemUpdatePollTimer = null;
-    var softwareUpdateWasInstalling = false;
-    var tabStorageKey = "chapter-admin-tab";
-    var csrfToken = document.querySelector('meta[name="chapter-csrf-token"]').getAttribute("content");
-    function tabExists(tabName) {{
-      return Boolean(document.querySelector('[data-tab-target="' + tabName + '"]'));
-    }}
-    function activateTab(tabName, moveFocus) {{
-      if (!tabExists(tabName)) {{
-        tabName = "overview";
-      }}
-      tabButtons.forEach(function(button) {{
-        var active = button.getAttribute("data-tab-target") === tabName;
-        button.classList.toggle("is-active", active);
-        button.setAttribute("aria-selected", active ? "true" : "false");
-        button.setAttribute("tabindex", active ? "0" : "-1");
-        if (active && moveFocus) {{
-          button.focus();
-        }}
-      }});
-      tabPanels.forEach(function(panel) {{
-        panel.hidden = panel.getAttribute("data-tab-panel") !== tabName;
-      }});
-      try {{
-        window.localStorage.setItem(tabStorageKey, tabName);
-      }} catch (error) {{}}
-    }}
-    function savedTab() {{
-      try {{
-        return window.localStorage.getItem(tabStorageKey) || "overview";
-      }} catch (error) {{
-        return "overview";
-      }}
-    }}
-    tabButtons.forEach(function(button, index) {{
-      button.addEventListener("click", function() {{
-        activateTab(button.getAttribute("data-tab-target"), false);
-      }});
-      button.addEventListener("keydown", function(event) {{
-        var nextIndex = index;
-        if (event.key === "ArrowRight") {{
-          nextIndex = (index + 1) % tabButtons.length;
-        }} else if (event.key === "ArrowLeft") {{
-          nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
-        }} else if (event.key === "Home") {{
-          nextIndex = 0;
-        }} else if (event.key === "End") {{
-          nextIndex = tabButtons.length - 1;
-        }} else {{
-          return;
-        }}
-        event.preventDefault();
-        activateTab(tabButtons[nextIndex].getAttribute("data-tab-target"), true);
-      }});
-    }});
-    activateTab(savedTab(), false);
-    function applySystemUpdateStatus(status) {{
-      var statusText = document.querySelector("[data-system-update-status]");
-      var description = document.querySelector("[data-system-update-description]");
-      var trigger = document.querySelector("[data-system-update-trigger]");
-      var versionText = document.querySelector("[data-system-update-version]");
-      var latestVersion = status.latestVersion ? "v" + status.latestVersion : "";
-      if (status.phase === "installing") {{
-        softwareUpdateWasInstalling = true;
-      }}
-      if (
-        softwareUpdateWasInstalling &&
-        (status.phase === "completed" || (status.phase === "current" && !status.updateAvailable))
-      ) {{
-        softwareUpdateWasInstalling = false;
-        window.location.replace("/");
-        return;
-      }}
-      var updateServiceIsRestarting = (
-        softwareUpdateWasInstalling && status.phase === "available" && status.updateAvailable
-      );
-      if (status.phase === "installing") {{
-        statusText.textContent = latestVersion ? "Installing " + latestVersion + "..." : "Installing update...";
-        description.textContent = status.message || "Installing the latest stable release. Chapter will restart its services when ready.";
-      }} else if (updateServiceIsRestarting) {{
-        statusText.textContent = "Finishing update...";
-        description.textContent = "Chapter is restarting with the newly installed version.";
-      }} else if (status.phase === "failed") {{
-        softwareUpdateWasInstalling = false;
-        statusText.textContent = "Update failed";
-        description.textContent = status.message || "The software update did not finish.";
-      }} else if (status.phase === "error") {{
-        statusText.textContent = softwareUpdateWasInstalling ? "Finishing update..." : "Update check needs attention";
-        description.textContent = softwareUpdateWasInstalling
-          ? "Waiting for the Chapter web service to restart."
-          : (status.message || "Chapter could not check for software updates.");
-      }} else if (status.updateAvailable) {{
-        statusText.textContent = latestVersion + " available";
-        description.textContent = "A newer stable version of Chapter is ready to install.";
-      }} else if (status.phase === "completed") {{
-        statusText.textContent = "Up to date";
-        description.textContent = "";
-      }} else {{
-        statusText.textContent = "Up to date";
-        description.textContent = "";
-      }}
-      description.hidden = !description.textContent.trim();
-      if (versionText) {{
-        versionText.textContent = latestVersion || "the latest release";
-      }}
-      if (trigger) {{
-        trigger.hidden = softwareUpdateWasInstalling || !status.updateAvailable;
-        trigger.textContent = latestVersion ? "Update to " + latestVersion : "Update";
-        if (trigger.hidden) {{
-          closeConfirmation("update", false);
-        }}
-      }}
-      if (systemUpdatePollTimer) {{
-        window.clearTimeout(systemUpdatePollTimer);
-      }}
-      systemUpdatePollTimer = window.setTimeout(
-        refreshSystemUpdateStatus,
-        softwareUpdateWasInstalling ? 2000 : (status.phase === "error" ? 5000 : 900000)
-      );
-    }}
-    function refreshSystemUpdateStatus() {{
-      var request = new XMLHttpRequest();
-      request.open("GET", "/system/update/status", true);
-      request.onreadystatechange = function() {{
-        if (request.readyState !== 4) {{
-          return;
-        }}
-        if (request.status === 200) {{
-          try {{
-            applySystemUpdateStatus(JSON.parse(request.responseText));
-            return;
-          }} catch (error) {{}}
-        }}
-        applySystemUpdateStatus({{
-          phase: "error",
-          latestVersion: "",
-          updateAvailable: false,
-          message: "Chapter could not check for software updates. It will try again automatically."
-        }});
-      }};
-      request.send();
-    }}
-    refreshSystemUpdateStatus();
-    function closeConfirmation(panelName, restoreFocus) {{
-      var panel = document.querySelector('[data-confirm-panel="' + panelName + '"]');
-      var trigger = document.querySelector('[data-confirm-trigger="' + panelName + '"]');
-      if (panel) {{
-        panel.hidden = true;
-      }}
-      if (trigger) {{
-        trigger.setAttribute("aria-expanded", "false");
-        if (restoreFocus) {{
-          trigger.focus();
-        }}
-      }}
-    }}
-    confirmationTriggers.forEach(function(trigger) {{
-      trigger.addEventListener("click", function() {{
-        var panelName = trigger.getAttribute("data-confirm-trigger");
-        confirmationPanels.forEach(function(panel) {{
-          closeConfirmation(panel.getAttribute("data-confirm-panel"), false);
-        }});
-        var panel = document.querySelector('[data-confirm-panel="' + panelName + '"]');
-        if (!panel) {{
-          return;
-        }}
-        panel.hidden = false;
-        trigger.setAttribute("aria-expanded", "true");
-        var cancelButton = panel.querySelector("[data-confirm-cancel]");
-        if (cancelButton) {{
-          cancelButton.focus();
-        }}
-      }});
-    }});
-    document.querySelectorAll("[data-confirm-cancel]").forEach(function(button) {{
-      button.addEventListener("click", function() {{
-        var panel = button.closest("[data-confirm-panel]");
-        if (panel) {{
-          closeConfirmation(panel.getAttribute("data-confirm-panel"), true);
-        }}
-      }});
-    }});
-    function encodeForm(fields) {{
-      var parts = [];
-      for (var key in fields) {{
-        if (Object.prototype.hasOwnProperty.call(fields, key)) {{
-          parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(fields[key]));
-        }}
-      }}
-      return parts.join("&");
-    }}
-    function postPlayer(fields, callback) {{
-      var request = new XMLHttpRequest();
-      fields["{csrf_field_name}"] = csrfToken;
-      request.open("POST", "/player", true);
-      request.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-      request.setRequestHeader("X-Requested-With", "fetch");
-      request.onreadystatechange = function() {{
-        if (request.readyState === 4 && callback) {{
-          callback(request.status);
-        }}
-      }};
-      request.send(encodeForm(fields));
-    }}
-    function sendVolume(value) {{
-      postPlayer({{action: "volume", volume: value}});
-    }}
-    function applyPlayerStatus(status) {{
-      latestPlayerStatus = status;
-      var playerContainer = document.querySelector("[data-now-playing]");
-      var title = document.querySelector("[data-now-playing-title]");
-      var meta = document.querySelector("[data-now-playing-meta]");
-      var actionInput = document.querySelector("[data-playback-action]");
-      var actionButton = document.querySelector("[data-playback-button]");
-      var playbackForm = document.querySelector("[data-playback-form]");
-      var volumeForm = document.querySelector("[data-volume-form]");
-      if (!status.hasSession) {{
-        pendingPlaybackAction = null;
-        if (playerContainer) {{
-          playerContainer.setAttribute("data-has-session", "0");
-        }}
-        if (title) {{
-          title.textContent = "Nothing playing";
-        }}
-        if (meta) {{
-          meta.textContent = "";
-        }}
-        if (playbackForm) {{
-          playbackForm.classList.add("hidden");
-        }}
-        if (volumeForm) {{
-          volumeForm.classList.add("hidden");
-        }}
-        return;
-      }}
-      if (playerContainer) {{
-        playerContainer.setAttribute("data-has-session", "1");
-      }}
-      if (playbackForm) {{
-        playbackForm.classList.remove("hidden");
-      }}
-      if (volumeForm) {{
-        volumeForm.classList.remove("hidden");
-      }}
-      if (title) {{
-        title.textContent = status.title;
-      }}
-      renderLivePlayerTime();
-      if (actionInput && actionButton) {{
-        if (pendingPlaybackAction) {{
-          var pendingReached = pendingPlaybackAction === "play" ? status.isPlaying : !status.isPlaying;
-          if (pendingReached) {{
-            pendingPlaybackAction = null;
-            actionButton.disabled = false;
-          }}
-        }}
-        if (pendingPlaybackAction) {{
-          actionButton.disabled = true;
-          actionButton.textContent = pendingPlaybackAction === "play" ? "Playing..." : "Pausing...";
-        }} else {{
-          actionInput.value = status.isPlaying ? "pause" : "play";
-          actionButton.textContent = status.isPlaying ? "Pause" : "Play";
-          actionButton.disabled = false;
-        }}
-      }}
-      if (volumeSlider && volumePercent && document.activeElement !== volumeSlider) {{
-        volumeSlider.value = status.volumePercent;
-        volumePercent.textContent = status.volumePercent + "%";
-      }}
-    }}
-    function twoDigit(value) {{
-      value = String(value);
-      return value.length < 2 ? "0" + value : value;
-    }}
-    function formatDuration(seconds) {{
-      seconds = Math.max(0, Math.floor(seconds || 0));
-      var hours = Math.floor(seconds / 3600);
-      var minutes = Math.floor((seconds % 3600) / 60);
-      var secs = seconds % 60;
-      if (hours) {{
-        return hours + ":" + twoDigit(minutes) + ":" + twoDigit(secs);
-      }}
-      return minutes + ":" + twoDigit(secs);
-    }}
-    function liveTimeInfo(status) {{
-      var currentTime = Number(status.currentTime || 0);
-      var duration = Number(status.duration || 0);
-      if (status.isPlaying) {{
-        var updatedAt = Number(status.updatedAt || 0);
-        if (updatedAt > 0) {{
-          currentTime += Math.max(0, Date.now() / 1000 - updatedAt);
-        }}
-      }}
-      if (duration > 0) {{
-        currentTime = Math.min(currentTime, duration);
-        return formatDuration(currentTime) + " / " + formatDuration(duration);
-      }}
-      return formatDuration(currentTime);
-    }}
-    function renderLivePlayerTime() {{
-      var meta = document.querySelector("[data-now-playing-meta]");
-      if (!meta || !latestPlayerStatus || !latestPlayerStatus.hasSession) {{
-        return;
-      }}
-      meta.textContent = latestPlayerStatus.state + " · " + liveTimeInfo(latestPlayerStatus);
-    }}
-    function setPendingPlayback(action) {{
-      var actionInput = document.querySelector("[data-playback-action]");
-      var actionButton = document.querySelector("[data-playback-button]");
-      pendingPlaybackAction = action;
-      if (actionInput && actionButton) {{
-        actionButton.disabled = true;
-        actionButton.textContent = action === "play" ? "Playing..." : "Pausing...";
-      }}
-    }}
-    function refreshPlayerStatus() {{
-      var request = new XMLHttpRequest();
-      request.open("GET", "/player/status?_=" + Date.now(), true);
-      request.onreadystatechange = function() {{
-        if (request.readyState !== 4) {{
-          return;
-        }}
-        if (request.status >= 200 && request.status < 300) {{
-          try {{
-            var status = JSON.parse(request.responseText);
-            applyPlayerStatus(status);
-          }} catch (error) {{}}
-        }}
-      }};
-      request.send();
-    }}
-    function startFallbackPolling() {{
-      if (fallbackPollTimer) {{
-        return;
-      }}
-      fallbackPollTimer = window.setInterval(refreshPlayerStatus, 1000);
-      refreshPlayerStatus();
-    }}
-    function startPlayerEventStream() {{
-      if (!window.EventSource) {{
-        startFallbackPolling();
-        return false;
-      }}
-      try {{
-        var source = new EventSource("/player/events");
-        source.onmessage = function(event) {{
-          try {{
-            applyPlayerStatus(JSON.parse(event.data));
-            sseStatusReceived = true;
-            if (sseFallbackTimer) {{
-              window.clearTimeout(sseFallbackTimer);
-              sseFallbackTimer = null;
-            }}
-          }} catch (error) {{
-            // Keep the fallback polling running.
-          }}
-        }};
-        source.onerror = function() {{
-          if (sseFallbackTimer) {{
-            window.clearTimeout(sseFallbackTimer);
-          }}
-          sseFallbackTimer = window.setTimeout(function() {{
-            if (!sseStatusReceived) {{
-              startFallbackPolling();
-            }}
-          }}, 4000);
-        }};
-        return true;
-      }} catch (error) {{
-        startFallbackPolling();
-        return false;
-      }}
-    }}
-    function sendPlayerAction(action) {{
-      postPlayer({{action: action}}, function() {{
-          window.setTimeout(refreshPlayerStatus, 250);
-          window.setTimeout(refreshPlayerStatus, 750);
-      }});
-    }}
-    function addPodcastRow(value) {{
-      if (!podcastRows) {{
-        return;
-      }}
-      var row = document.createElement("div");
-      row.className = "podcast-row";
-      var inputWrap = document.createElement("div");
-      var input = document.createElement("input");
-      input.name = "podcast_url";
-      input.type = "url";
-      input.placeholder = "https://podcasts.apple.com/...";
-      input.value = value || "";
-      var meta = document.createElement("div");
-      meta.className = "podcast-meta";
-      meta.textContent = "Paste a show link from podcasts.apple.com";
-      var remove = document.createElement("button");
-      remove.className = "small-button secondary";
-      remove.type = "button";
-      remove.textContent = "Remove";
-      remove.setAttribute("data-remove-podcast-row", "1");
-      inputWrap.appendChild(input);
-      inputWrap.appendChild(meta);
-      row.appendChild(inputWrap);
-      row.appendChild(remove);
-      podcastRows.appendChild(row);
-      attachPodcastRemoveButtons();
-      input.focus();
-    }}
-    function attachPodcastRemoveButtons() {{
-      var buttons = document.querySelectorAll("[data-remove-podcast-row]");
-      buttons.forEach(function(button) {{
-        if (button.getAttribute("data-bound") === "1") {{
-          return;
-        }}
-        button.setAttribute("data-bound", "1");
-        button.addEventListener("click", function() {{
-          var row = button.closest(".podcast-row");
-          if (row) {{
-            row.remove();
-          }}
-          if (podcastRows && !podcastRows.querySelector(".podcast-row")) {{
-            addPodcastRow("");
-          }}
-        }});
-      }});
-    }}
-    if (playbackForm) {{
-      playbackForm.addEventListener("submit", function(event) {{
-        event.preventDefault();
-        var actionInput = document.querySelector("[data-playback-action]");
-        var actionButton = document.querySelector("[data-playback-button]");
-        if (!actionInput) {{
-          return;
-        }}
-        setPendingPlayback(actionInput.value);
-        sendPlayerAction(actionInput.value);
-      }});
-    }}
-    if (volumeSlider && volumePercent) {{
-      volumeSlider.addEventListener("input", function() {{
-        volumePercent.textContent = volumeSlider.value + "%";
-        window.clearTimeout(volumeTimer);
-        volumeTimer = window.setTimeout(function() {{
-          sendVolume(volumeSlider.value);
-        }}, 120);
-      }});
-      volumeSlider.addEventListener("change", function() {{
-        window.clearTimeout(volumeTimer);
-        sendVolume(volumeSlider.value);
-      }});
-    }}
-    if (addPodcastRowButton) {{
-      addPodcastRowButton.addEventListener("click", function() {{
-        addPodcastRow("");
-      }});
-    }}
-    attachPodcastRemoveButtons();
-    startPlayerEventStream();
-    refreshPlayerStatus();
-    window.setInterval(renderLivePlayerTime, 1000);
-  </script>
+  <div class="mini-player is-hidden" data-mini-player aria-hidden="true">
+    <button class="mini-open" type="button" data-mini-open aria-label="Show now playing">
+      <span class="mini-art"><img data-mini-cover alt="" hidden></span>
+      <span class="mini-text"><strong data-mini-title></strong><span data-mini-sub></span></span>
+    </button>
+    <button class="mini-play" type="button" data-mini-play aria-label="Play">{icon_play}</button>
+  </div>
+  <nav class="dock" role="tablist" aria-label="Player sections">
+    <button class="tab-button is-active" id="tab-overview" type="button" role="tab" aria-selected="true" aria-controls="panel-overview" data-tab-target="overview"><span class="dock-icon">{icon_now}</span><span>Now</span></button>
+    <button class="tab-button" id="tab-listening" type="button" role="tab" aria-selected="false" aria-controls="panel-listening" tabindex="-1" data-tab-target="listening"><span class="dock-icon">{icon_listening}</span><span>Listening</span></button>
+    <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab-target="settings"><span class="dock-icon">{icon_settings}</span><span>Options</span></button>
+    <button class="tab-button" id="tab-connections" type="button" role="tab" aria-selected="false" aria-controls="panel-connections" tabindex="-1" data-tab-target="connections"><span class="dock-icon">{icon_connections}</span><span>Connect</span></button>
+    <button class="tab-button" id="tab-system" type="button" role="tab" aria-selected="false" aria-controls="panel-system" tabindex="-1" data-tab-target="system"><span class="dock-icon">{icon_system}</span><span>System</span></button>
+  </nav>
+  <div class="toast" data-toast role="status" aria-live="polite">{icon_check}<span></span></div>
+  <template id="icon-play">{icon_play}</template>
+  <template id="icon-pause">{icon_pause}</template>
+  <script type="application/json" id="ui-texts">{ui_texts}</script>
+  <script type="application/json" id="initial-status">{initial_status}</script>
+  <script>{script}</script>
 </body>
 </html>
 """
@@ -1274,6 +273,18 @@ class SetupHandler(BaseHTTPRequestHandler):
         if path == "/assets/chapter-logo.png":
             self.send_logo_png()
             return
+        if path in APP_ICONS:
+            self.send_static(ASSET_DIR / APP_ICONS[path], "image/png", "public, max-age=604800")
+            return
+        if path == "/manifest.webmanifest":
+            self.send_manifest()
+            return
+        if path == "/sw.js":
+            self.send_bytes(SERVICE_WORKER.encode("utf-8"), "text/javascript; charset=utf-8", "no-cache")
+            return
+        if path == "/player/cover":
+            self.send_cover()
+            return
         if path == "/player/events":
             self.send_player_events()
             return
@@ -1300,7 +311,42 @@ class SetupHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_bytes(self, body: bytes, content_type: str, cache_control: str = "no-store") -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_static(self, path: Path, content_type: str, cache_control: str) -> None:
+        try:
+            body = path.read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+        self.send_bytes(body, content_type, cache_control)
+
+    def send_manifest(self) -> None:
+        body = json.dumps(web_app_manifest(), ensure_ascii=False, indent=2).encode("utf-8")
+        self.send_bytes(body, "application/manifest+json; charset=utf-8", "no-cache")
+
+    def send_cover(self) -> None:
+        item_id = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+        cover = load_cover(item_id)
+        if cover is None:
+            self.send_response(404)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body, content_type = cover
+        self.send_bytes(body, content_type, "private, max-age=86400")
+
     def do_POST(self) -> None:
+        # One handler object serves every request of a kept-alive connection:
+        # never reuse the form fields of the previous request.
+        self._post_fields = None
         path = urlparse(self.path).path
         handlers = {
             "/wifi": self.handle_wifi_post,
@@ -1446,6 +492,37 @@ class SetupHandler(BaseHTTPRequestHandler):
                 self.send_page(message="Volume must be between 0 and 100.", is_error=True)
                 return
             queue_web_player_command("volume", volume)
+            self.send_player_command_response()
+            return
+
+        if action == "seek":
+            try:
+                offset = min(max(int(one(fields, "seconds")), -600), 600)
+            except ValueError:
+                self.send_page(message="Unknown player command.", is_error=True)
+                return
+            queue_web_player_command("seek", offset)
+            self.send_player_command_response()
+            return
+
+        if action == "sleep_timer":
+            choice = one(fields, "choice")
+            queue_web_player_command("sleep_timer", text=choice if choice in ("15", "30", "chapter") else "")
+            self.send_player_command_response()
+            return
+
+        if action == "output":
+            target = "headphones" if one(fields, "output") == "headphones" else "speaker"
+            queue_web_player_command("set_output", text=target)
+            self.send_player_command_response()
+            return
+
+        if action == "profile":
+            name = one(fields, "name")
+            if not any(profile.name == name for profile in load_config().profiles):
+                self.send_page(message="Unknown profile.", is_error=True)
+                return
+            queue_web_player_command("switch_profile", text=name)
             self.send_player_command_response()
             return
 
@@ -1674,32 +751,53 @@ class SetupHandler(BaseHTTPRequestHandler):
         config = load_config()
         message_html = ""
         if message:
-            css_class = "message error" if is_error else "message"
-            message_html = f'<div class="{css_class}">{message}</div>'
+            css_class = "notice error" if is_error else "notice"
+            message_html = (
+                f'<div class="{css_class}" role="status"><div>{message}</div>'
+                f'<button type="button" data-dismiss aria-label="Close">{web_ui.icon("close")}</button></div>'
+            )
 
         wifi = wifi_status()
+        abs_state = audiobookshelf_status()
+        bt_state = bluetooth_status()
+        player_status = load_web_player_status()
         csrf_token = self.csrf_token()
+        csrf_input = render_csrf_input(csrf_token)
         body = PAGE.format(
-            status_panel=render_status_panel(
-                wifi,
-                audiobookshelf_status(),
-                load_web_player_status(),
-                bluetooth_status(),
-                csrf_token,
-            ),
+            styles=web_ui.STYLES,
+            script=web_ui.script(CSRF_FIELD_NAME),
+            ui_texts=ui_texts_json(),
+            initial_status=script_json(i18n.json_value(player_status_payload(player_status))),
+            device_name=html.escape(device_display_name()),
+            device_subtitle=html.escape(device_subtitle(config)),
+            battery_pill=render_battery_pill(player_status),
+            wifi_pill=render_wifi_pill(wifi),
+            icon_now=web_ui.icon("now"),
+            icon_listening=web_ui.icon("listening"),
+            icon_settings=web_ui.icon("settings"),
+            icon_connections=web_ui.icon("connections"),
+            icon_system=web_ui.icon("system"),
+            icon_play=web_ui.icon("play"),
+            icon_pause=web_ui.icon("pause"),
+            icon_check=web_ui.icon("check"),
+            status_panel=render_status_panel(wifi, abs_state, player_status, bt_state, csrf_token),
             settings_card=render_settings_card(config, csrf_token),
             podcasts_card=render_podcasts_card(config, csrf_token),
             listening_card=render_listening_card(),
+            audiobookshelf_card=render_audiobookshelf_card(
+                config,
+                abs_state,
+                html.escape(server_url if server_url is not None else config.server_url),
+                csrf_token,
+            ),
             profiles_card=render_profiles_card(config, csrf_token),
             mqtt_card=render_mqtt_card(config, csrf_token),
+            bluetooth_card=render_bluetooth_card(config, bt_state, csrf_token),
             wifi_card=render_wifi_card(wifi, csrf_token),
-            system_card=render_system_card(csrf_token),
+            system_card=render_system_card(csrf_token, config),
             message=message_html,
-            server_url=html.escape(server_url if server_url is not None else config.server_url),
-            library_id=html.escape(library_id if library_id is not None else config.library_id),
             csrf_token=html.escape(csrf_token, quote=True),
-            csrf_input=render_csrf_input(csrf_token),
-            csrf_field_name=CSRF_FIELD_NAME,
+            csrf_input=csrf_input,
         )
         body = i18n.html_page(body).encode("utf-8")
         self.send_response(200)
@@ -1732,6 +830,12 @@ class SetupHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def redirect_home(self) -> None:
+        if (getattr(self, "headers", None) or {}).get("X-Requested-With") == "fetch":
+            # the page saved the setting in the background and updates itself
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         self.send_response(303)
         self.send_header("Location", "/")
         self.send_header("Content-Length", "0")
@@ -2127,429 +1231,6 @@ def render_health_page(wifi: WifiStatus, abs_status: tuple[bool, str]) -> str:
     )
 
 
-def render_status_panel(
-    wifi: WifiStatus,
-    abs_status: tuple[bool, str],
-    player_status: WebPlayerStatus | None = None,
-    bt_status: tuple[bool, str] = (False, "Not connected"),
-    csrf_token: str = "",
-) -> str:
-    abs_ok, abs_message = abs_status
-    bt_ok, bt_message = bt_status
-    player_status = player_status or WebPlayerStatus()
-    return """
-    <section class="card" aria-labelledby="status-heading">
-      <h2 id="status-heading">Status</h2>
-      <div class="status" aria-label="Player status">
-        <div class="status-row">
-          <div class="status-label">Wi-Fi</div>
-          <div class="status-value {wifi_class}">{wifi_value}</div>
-        </div>
-        <div class="status-row">
-          <div class="status-label">Audiobookshelf</div>
-          <div class="status-value {abs_class}">{abs_value}</div>
-        </div>
-        <div class="status-row">
-          <div class="status-label">Bluetooth</div>
-          <div class="status-value {bt_class}">{bt_value}</div>
-        </div>
-        <div class="status-row">
-          <div class="status-label">Currently Playing</div>
-          {player_value}
-        </div>
-      </div>
-    </section>
-    """.format(
-        wifi_class="ok" if wifi.connected else "bad",
-        wifi_value=render_wifi_status_value(wifi),
-        abs_class="ok" if abs_ok else "bad",
-        abs_value=render_audiobookshelf_status_value(abs_message),
-        bt_class="ok" if bt_ok else "bad",
-        bt_value=render_bluetooth_status_value(bt_message),
-        player_value=render_player_status_value(player_status, csrf_token),
-    )
-
-
-def render_system_card(csrf_token: str = "") -> str:
-    return """
-    <section class="card" aria-labelledby="system-heading">
-      <h2 id="system-heading">System</h2>
-      <div class="system-version">
-        <div>
-          <span class="system-version-label">Software Version</span>
-          <strong class="system-version-number">v{version}</strong>
-          <span class="system-update-status" data-system-update-status aria-live="polite">Checking for updates...</span>
-          <p class="system-update-description" data-system-update-description></p>
-        </div>
-        <button type="button" aria-expanded="false" aria-controls="confirm-update" data-confirm-trigger="update" data-system-update-trigger hidden>Update</button>
-        <div class="confirmation-panel update-confirmation" id="confirm-update" data-confirm-panel="update" hidden>
-          <strong>Install <span data-system-update-version>the latest release</span>?</strong>
-          <p>Playback will pause and the player controls may be unavailable for a few minutes. Your Wi-Fi, Audiobookshelf login, podcasts, and settings will be kept.</p>
-          <div class="confirmation-actions">
-            <button class="secondary" type="button" data-confirm-cancel>Cancel</button>
-            <form method="post" action="/system/update">
-              {csrf_input}
-              <button type="submit">Install Update</button>
-            </form>
-          </div>
-        </div>
-      </div>
-      <div class="system-actions">
-        <div class="system-action">
-          <div>
-            <h3>Reboot</h3>
-            <p>Restart the Chapter player without changing its settings.</p>
-          </div>
-          <button class="secondary" type="button" aria-expanded="false" aria-controls="confirm-reboot" data-confirm-trigger="reboot">Reboot</button>
-          <div class="confirmation-panel" id="confirm-reboot" data-confirm-panel="reboot" hidden>
-            <strong>Are you sure you want to reboot?</strong>
-            <p>Playback will stop while the device restarts.</p>
-            <div class="confirmation-actions">
-              <button class="secondary" type="button" data-confirm-cancel>Cancel</button>
-              <form method="post" action="/system/reboot">
-                {csrf_input}
-                <button type="submit">Reboot</button>
-              </form>
-            </div>
-          </div>
-        </div>
-        <div class="system-action">
-          <div>
-            <h3>Restore Device to Default Settings</h3>
-            <p>Clear this player and return it to Wi-Fi setup mode.</p>
-          </div>
-          <button class="danger-button" type="button" aria-expanded="false" aria-controls="confirm-restore" data-confirm-trigger="restore">Restore</button>
-          <div class="confirmation-panel" id="confirm-restore" data-confirm-panel="restore" hidden>
-            <strong>Are you sure you want to restore the device to default settings?</strong>
-            <p>This clears the Audiobookshelf login, listening state, saved podcasts, and all saved Wi-Fi networks, and restores player settings to defaults. This cannot be undone.</p>
-            <div class="confirmation-actions">
-              <button class="secondary" type="button" data-confirm-cancel>Cancel</button>
-              <form method="post" action="/system/reset">
-                {csrf_input}
-                <button class="danger-button" type="submit">Restore Device</button>
-              </form>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-    """.format(version=html.escape(__version__), csrf_input=render_csrf_input(csrf_token))
-
-
-def render_settings_card(config: AppConfig, csrf_token: str = "") -> str:
-    csrf_input = render_csrf_input(csrf_token)
-    enabled = config.control_click_enabled
-    next_value = "0" if enabled else "1"
-    toggle_class = " is-on" if enabled else ""
-    aria_pressed = "true" if enabled else "false"
-    button_label = "Disable control knob click sound" if enabled else "Enable control knob click sound"
-    spoken_navigation_enabled = config.spoken_navigation_enabled
-    spoken_navigation_next_value = "0" if spoken_navigation_enabled else "1"
-    spoken_navigation_toggle_class = " is-on" if spoken_navigation_enabled else ""
-    spoken_navigation_aria_pressed = "true" if spoken_navigation_enabled else "false"
-    spoken_navigation_button_label = (
-        "Disable spoken navigation" if spoken_navigation_enabled else "Enable spoken navigation"
-    )
-    bluetooth_enabled = config.bluetooth_enabled
-    bluetooth_next_value = "0" if bluetooth_enabled else "1"
-    bluetooth_toggle_class = " is-on" if bluetooth_enabled else ""
-    bluetooth_aria_pressed = "true" if bluetooth_enabled else "false"
-    bluetooth_button_label = "Disable Bluetooth" if bluetooth_enabled else "Enable Bluetooth"
-    sleep_enabled = config.sleep_timer_enabled
-    sleep_next_value = "0" if sleep_enabled else "1"
-    sleep_toggle_class = " is-on" if sleep_enabled else ""
-    sleep_aria_pressed = "true" if sleep_enabled else "false"
-    sleep_button_label = "Disable sleep timer" if sleep_enabled else "Enable sleep timer"
-    sleep_duration_controls = ""
-    if sleep_enabled:
-        sleep_duration_controls = """
-          <form class="sleep-timer-duration-form" method="post" action="/settings/sleep">
-            {csrf_input}
-            <span>Ask after</span>
-            <input class="settings-number" name="minutes" type="number" min="{sleep_min}" max="{sleep_max}" step="1" value="{sleep_minutes}" aria-label="Sleep timer minutes">
-            <span>minutes of listening</span>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        """.format(
-            sleep_minutes=config.sleep_timer_minutes,
-            sleep_min=MIN_SLEEP_TIMER_MINUTES,
-            sleep_max=MAX_SLEEP_TIMER_MINUTES,
-            csrf_input=csrf_input,
-        )
-    return """
-    <section class="card" aria-labelledby="settings-heading">
-      <h2 id="settings-heading">Settings</h2>
-      <div class="settings-list">
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Control knob click sound</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/click">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{next_value}">
-            <button class="toggle-button{toggle_class}" type="submit" aria-pressed="{aria_pressed}">
-              <span class="sr-only">{button_label}</span>
-            </button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Spoken navigation</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/spoken-navigation">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{spoken_navigation_next_value}">
-            <button class="toggle-button{spoken_navigation_toggle_class}" type="submit" aria-pressed="{spoken_navigation_aria_pressed}">
-              <span class="sr-only">{spoken_navigation_button_label}</span>
-            </button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Bluetooth</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/bluetooth">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{bluetooth_next_value}">
-            <button class="toggle-button{bluetooth_toggle_class}" type="submit" aria-pressed="{bluetooth_aria_pressed}">
-              <span class="sr-only">{bluetooth_button_label}</span>
-            </button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Hide finished books</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/hide-finished">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{hide_finished_next}">
-            <button class="toggle-button{hide_finished_class}" type="submit" aria-pressed="{hide_finished_pressed}">
-              <span class="sr-only">{hide_finished_label}</span>
-            </button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Group series</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/group-series">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{group_series_next}">
-            <button class="toggle-button{group_series_class}" type="submit" aria-pressed="{group_series_pressed}">
-              <span class="sr-only">{group_series_label}</span>
-            </button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Amplifier off when idle</div>
-            <div class="setting-state">SD pin of the amplifier on GPIO 17 (pin 11)</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/amp-idle">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{amp_idle_next}">
-            <button class="toggle-button{amp_idle_class}" type="submit" aria-pressed="{amp_idle_pressed}">
-              <span class="sr-only">{amp_idle_label}</span>
-            </button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Headphone socket</div>
-            <div class="setting-state">3.5 mm jack of the Raspberry Pi</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/headphones">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{headphones_next}">
-            <button class="toggle-button{headphones_class}" type="submit" aria-pressed="{headphones_pressed}">
-              <span class="sr-only">{headphones_label}</span>
-            </button>
-          </form>
-        </div>
-        {headphone_rows}
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Display</div>
-          </div>
-          <form class="select-form" method="post" action="/settings/display">
-            {csrf_input}
-            <select class="settings-select" name="display_type" aria-label="Display">
-              {display_options}
-            </select>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Display brightness</div>
-          </div>
-          <form class="select-form" method="post" action="/settings/display-brightness">
-            {csrf_input}
-            <select class="settings-select" name="display_brightness_percent" aria-label="Display brightness">
-              {display_brightness_options}
-            </select>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Offline storage</div>
-            <div class="setting-state">{audio_cache_summary}</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/audio-cache/clear">
-            {csrf_input}
-            <button class="small-button secondary" type="submit">Clear</button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Library order</div>
-          </div>
-          <form class="select-form" method="post" action="/settings/library-order">
-            {csrf_input}
-            <select class="settings-select" name="library_sort_mode" aria-label="Library order">
-              {library_sort_options}
-            </select>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Playback speed</div>
-          </div>
-          <form class="select-form" method="post" action="/settings/playback-speed">
-            {csrf_input}
-            <select class="settings-select" name="playback_speed" aria-label="Playback speed">
-              {playback_speed_options}
-            </select>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        </div>
-        <div class="settings-row screen-saver-row">
-          <div>
-            <div class="setting-name">Screen saver</div>
-          </div>
-          <form class="screen-saver-settings-form" method="post" action="/settings/screensaver">
-            {csrf_input}
-            <label>
-              Style
-              <select class="settings-select" name="screen_saver_mode" aria-label="Screen saver style">
-                {screen_saver_options}
-              </select>
-            </label>
-            <label>
-              Name
-              <input class="settings-select" name="screen_saver_word" maxlength="16" value="{screen_saver_word}" placeholder="{screen_saver_word_default}" aria-label="Screen saver name">
-            </label>
-            <label>
-              Dim level
-              <select class="settings-select" name="screen_saver_dim_percent" aria-label="Screen saver dim level">
-                {screen_saver_dim_options}
-              </select>
-            </label>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div class="sleep-timer-content">
-            <div class="setting-name">Sleep timer</div>
-            {sleep_duration_controls}
-          </div>
-          <form class="toggle-form" method="post" action="/settings/sleep">
-            {csrf_input}
-            <input type="hidden" name="enabled" value="{sleep_next_value}">
-            <button class="toggle-button{sleep_toggle_class}" type="submit" aria-pressed="{sleep_aria_pressed}">
-              <span class="sr-only">{sleep_button_label}</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    </section>
-    """.format(
-        next_value=next_value,
-        toggle_class=toggle_class,
-        aria_pressed=aria_pressed,
-        button_label=button_label,
-        spoken_navigation_next_value=spoken_navigation_next_value,
-        spoken_navigation_toggle_class=spoken_navigation_toggle_class,
-        spoken_navigation_aria_pressed=spoken_navigation_aria_pressed,
-        spoken_navigation_button_label=spoken_navigation_button_label,
-        bluetooth_next_value=bluetooth_next_value,
-        bluetooth_toggle_class=bluetooth_toggle_class,
-        bluetooth_aria_pressed=bluetooth_aria_pressed,
-        bluetooth_button_label=bluetooth_button_label,
-        library_sort_options=render_library_sort_options(config.library_sort_mode),
-        display_brightness_options=render_display_brightness_options(config.display_brightness_percent),
-        playback_speed_options=render_playback_speed_options(config.playback_speed),
-        screen_saver_options=render_screen_saver_options(config.screen_saver_mode),
-        screen_saver_dim_options=render_screen_saver_dim_options(config.screen_saver_dim_percent),
-        screen_saver_word=html.escape(config.screen_saver_word, quote=True),
-        screen_saver_word_default=html.escape(default_screen_saver_word(), quote=True),
-        sleep_next_value=sleep_next_value,
-        sleep_toggle_class=sleep_toggle_class,
-        sleep_aria_pressed=sleep_aria_pressed,
-        sleep_button_label=sleep_button_label,
-        sleep_duration_controls=sleep_duration_controls,
-        audio_cache_summary=html.escape(audio_cache_summary()),
-        hide_finished_next="0" if config.hide_finished else "1",
-        hide_finished_class=" is-on" if config.hide_finished else "",
-        hide_finished_pressed="true" if config.hide_finished else "false",
-        hide_finished_label="Show finished books" if config.hide_finished else "Hide finished books",
-        group_series_next="0" if config.group_series else "1",
-        group_series_class=" is-on" if config.group_series else "",
-        group_series_pressed="true" if config.group_series else "false",
-        group_series_label="Disable series grouping" if config.group_series else "Enable series grouping",
-        amp_idle_next="0" if config.amp_idle_off else "1",
-        amp_idle_class=" is-on" if config.amp_idle_off else "",
-        amp_idle_pressed="true" if config.amp_idle_off else "false",
-        amp_idle_label="Keep amplifier on" if config.amp_idle_off else "Switch amplifier off when idle",
-        display_options=render_display_options(config.display_type),
-        headphones_next="0" if config.headphones_enabled else "1",
-        headphones_class=" is-on" if config.headphones_enabled else "",
-        headphones_pressed="true" if config.headphones_enabled else "false",
-        headphones_label="Disable headphone socket" if config.headphones_enabled else "Enable headphone socket",
-        headphone_rows=render_headphone_rows(config, csrf_input),
-        csrf_input=csrf_input,
-    )
-
-
-def render_headphone_rows(config: AppConfig, csrf_input: str) -> str:
-    if not config.headphones_enabled:
-        return ""
-    output = load_web_player_status().output
-    target = "speaker" if output == "headphones" else "headphones"
-    current = "Headphones" if output == "headphones" else "Speaker"
-    button = "Switch to speaker" if output == "headphones" else "Switch to headphones"
-    options = "\n".join(
-        f'<option value="{value}"{" selected" if value == config.headphone_max_percent else ""}>{value} %</option>'
-        for value in HEADPHONE_MAX_PERCENTS
-    )
-    return f"""
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Audio output</div>
-            <div class="setting-state">{current}</div>
-          </div>
-          <form class="toggle-form" method="post" action="/settings/headphones">
-            {csrf_input}
-            <input type="hidden" name="output" value="{target}">
-            <button class="small-button secondary" type="submit">{button}</button>
-          </form>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">Headphone volume limit</div>
-          </div>
-          <form class="select-form" method="post" action="/settings/headphones">
-            {csrf_input}
-            <select class="settings-select" name="max_percent" aria-label="Headphone volume limit">
-              {options}
-            </select>
-            <button class="small-button secondary" type="submit">Save</button>
-          </form>
-        </div>"""
-
-
 DISPLAY_LABELS = (
     ("sh1122", "2.08 inch"),
     ("ssd1322", "3.12 inch"),
@@ -2585,128 +1266,6 @@ def format_minutes(seconds: float) -> str:
     return f"{minutes // 60} h {minutes % 60:02d} min"
 
 
-def render_listening_card() -> str:
-    try:
-        summaries = summarize_listening()
-    except Exception as error:   # never break the setup page
-        print(f"Listening summary failed: {error}")
-        summaries = []
-    if not summaries:
-        body = '<p class="hint">Nothing listened yet.</p>'
-    else:
-        blocks = []
-        for summary in summaries:
-            name = html.escape(summary.name) if summary.name else "Player"
-            days = "".join(
-                f'<div class="listen-day"><span>{html.escape(day[8:10])}.{html.escape(day[5:7])}.</span>'
-                f'<span class="listen-bar" style="width:{min(100, round(seconds / 36))}%"></span>'
-                f"<span>{format_minutes(seconds)}</span></div>"
-                for day, seconds in summary.daily
-            )
-            books = "".join(
-                f"<li>{html.escape(title)} <span class=\"setting-state\">{format_minutes(seconds)}</span></li>"
-                for title, seconds in summary.top_books
-            ) or "<li>-</li>"
-            evening = (
-                f" · after 8 pm: {format_minutes(summary.today_evening_seconds)}"
-                if summary.today_evening_seconds >= 60
-                else ""
-            )
-            last = f" · last: {html.escape(summary.today_last)}" if summary.today_last else ""
-            blocks.append(
-                f"""
-      <div class="listen-profile">
-        <h3>{name}</h3>
-        <p><strong>Today: {format_minutes(summary.today_seconds)}</strong>{last}{evening}</p>
-        <p class="setting-state">Last 7 days: {format_minutes(summary.week_seconds)}</p>
-        <div class="listen-days">{days}</div>
-        <p class="setting-name">Most played (30 days)</p>
-        <ol class="listen-books">{books}</ol>
-      </div>"""
-            )
-        body = "".join(blocks)
-    return f"""
-    <section class="card" aria-labelledby="listening-heading">
-      <h2 id="listening-heading">Listening</h2>
-      {body}
-    </section>
-    <style>
-      .listen-profile + .listen-profile {{ border-top: 1px solid #dfe6e3; margin-top: 14px; padding-top: 8px; }}
-      .listen-day {{ display: grid; grid-template-columns: 52px 1fr 74px; align-items: center; gap: 8px; font-size: 0.9rem; }}
-      .listen-bar {{ display: block; height: 8px; border-radius: 4px; background: #2f7d6d; min-width: 2px; }}
-      .listen-books {{ margin: 4px 0 0; padding-left: 20px; }}
-    </style>
-    """
-
-
-def render_profiles_card(config: AppConfig, csrf_token: str = "") -> str:
-    csrf_input = render_csrf_input(csrf_token)
-    if not config.profiles:
-        rows = '<p class="hint">No profiles yet. Log in above with a profile name to add one, e.g. one Audiobookshelf user per child.</p>'
-    else:
-        items = []
-        for profile in config.profiles:
-            active = profile.name == config.active_profile
-            name = html.escape(profile.name)
-            user = html.escape(profile.username)
-            action = (
-                '<span class="setting-state">Active</span>'
-                if active
-                else f"""<form method="post" action="/profiles/activate">{csrf_input}
-              <input type="hidden" name="name" value="{name}">
-              <button class="small-button secondary" type="submit">Activate</button></form>"""
-            )
-            items.append(
-                f"""
-        <div class="settings-row">
-          <div>
-            <div class="setting-name">{name}</div>
-            <div class="setting-state">{user}</div>
-          </div>
-          <div class="profile-actions">
-            {action}
-            <form method="post" action="/profiles/remove">{csrf_input}
-              <input type="hidden" name="name" value="{name}">
-              <button class="small-button secondary" type="submit">Remove</button></form>
-          </div>
-        </div>"""
-            )
-        rows = '<div class="settings-list">' + "".join(items) + "</div>"
-    return f"""
-    <section class="card" aria-labelledby="profiles-heading">
-      <h2 id="profiles-heading">Profiles</h2>
-      <p class="hint">With two or more profiles, hold the menu knob for 3 seconds on the player to switch.</p>
-      {rows}
-    </section>
-    <style>.profile-actions {{ display: flex; gap: 8px; align-items: center; }}</style>
-    """
-
-
-def render_mqtt_card(config: AppConfig, csrf_token: str = "") -> str:
-    checked = " checked" if config.mqtt_enabled else ""
-    password_hint = "Saved - leave empty to keep" if config.mqtt_password else ""
-    return f"""
-    <section class="card" aria-labelledby="mqtt-heading">
-      <h2 id="mqtt-heading">Home Assistant (MQTT)</h2>
-      <p class="hint">The player appears in Home Assistant automatically (MQTT discovery): status, title, chapter, battery, listening time, volume and play/pause.</p>
-      <form method="post" action="/settings/mqtt">
-        {render_csrf_input(csrf_token)}
-        <label class="checkbox-label"><input type="checkbox" name="mqtt_enabled" value="1"{checked}> Enable MQTT</label>
-        <label for="mqtt_host">MQTT broker</label>
-        <input id="mqtt_host" name="mqtt_host" value="{html.escape(config.mqtt_host)}" placeholder="homeassistant.local">
-        <label for="mqtt_port">Port</label>
-        <input id="mqtt_port" name="mqtt_port" type="number" min="1" max="65535" value="{config.mqtt_port}">
-        <label for="mqtt_username">Username</label>
-        <input id="mqtt_username" name="mqtt_username" value="{html.escape(config.mqtt_username)}" autocomplete="off">
-        <label for="mqtt_password">Password</label>
-        <input id="mqtt_password" name="mqtt_password" type="password" placeholder="{password_hint}" autocomplete="new-password">
-        <button type="submit">Save Home Assistant Settings</button>
-      </form>
-    </section>
-    <style>.checkbox-label {{ display: flex; gap: 8px; align-items: center; }} .checkbox-label input {{ width: auto; margin: 0; }}</style>
-    """
-
-
 def audio_cache_summary() -> str:
     try:
         cache = AudioCache()
@@ -2722,46 +1281,6 @@ def audio_cache_summary() -> str:
 
 def clear_audio_cache() -> None:
     shutil.rmtree(audio_cache_dir(), ignore_errors=True)
-
-
-def render_podcasts_card(config: AppConfig, csrf_token: str = "") -> str:
-    rows = [render_podcast_row(index, podcast) for index, podcast in enumerate(config.podcasts)]
-    rows.append(render_podcast_row(len(rows), None))
-    return """
-    <section class="card" aria-labelledby="podcasts-heading">
-      <h2 id="podcasts-heading">Podcasts</h2>
-      <p class="hint">Paste the show link from podcasts.apple.com. RSS feed URLs also work. The player will show each podcast as a title and play the latest episode.</p>
-      <form class="podcast-form" method="post" action="/podcasts">
-        {csrf_input}
-        <div class="podcast-table" data-podcast-rows>
-          {rows}
-        </div>
-        <div class="podcast-actions">
-          <button class="small-button secondary" type="button" data-add-podcast-row>Add row</button>
-          <button class="podcast-save-button" type="submit">Save Podcasts</button>
-        </div>
-      </form>
-    </section>
-    """.format(rows="\n".join(rows), csrf_input=render_csrf_input(csrf_token))
-
-
-def render_podcast_row(index: int, podcast: PodcastConfig | None) -> str:
-    podcast = podcast or PodcastConfig(url="")
-    metadata = podcast_metadata_label(podcast)
-    return """
-    <div class="podcast-row">
-      <div>
-        <label class="sr-only" for="podcast_url_{index}">Podcast URL</label>
-        <input id="podcast_url_{index}" name="podcast_url" type="url" value="{url}" placeholder="https://podcasts.apple.com/...">
-        <div class="podcast-meta">{metadata}</div>
-      </div>
-      <button class="small-button secondary" type="button" data-remove-podcast-row>Remove</button>
-    </div>
-    """.format(
-        index=index,
-        url=html.escape(podcast.url),
-        metadata=html.escape(metadata),
-    )
 
 
 def podcast_metadata_label(podcast: PodcastConfig) -> str:
@@ -2842,43 +1361,648 @@ def render_screen_saver_dim_options(selected_percent: int) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# Setup web app: markup. Look and behaviour live in web_ui.py.
+# ---------------------------------------------------------------------------
+
+WEEKDAY_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def render_toggle(action: str, enabled: bool, label: str, csrf_input: str, extra: str = "") -> str:
+    return (
+        f'<form class="toggle-form" method="post" action="{action}" data-async{extra}>'
+        f"{csrf_input}"
+        f'<input type="hidden" name="enabled" value="{"0" if enabled else "1"}">'
+        f'<button class="toggle-button{" is-on" if enabled else ""}" type="submit" '
+        f'aria-pressed="{"true" if enabled else "false"}" aria-label="{label}"></button>'
+        "</form>"
+    )
+
+
+def render_row(icon_name: str, color: str, title: str, control: str = "", sub: str = "", sub_attrs: str = "") -> str:
+    sub_html = f'<div class="row-sub"{sub_attrs}>{sub}</div>' if sub else ""
+    return f"""
+        <div class="row">
+          <span class="tile-icon {color}">{web_ui.icon(icon_name)}</span>
+          <div class="row-text"><div class="row-title">{title}</div>{sub_html}</div>
+          {control}
+        </div>"""
+
+
+def render_stack_row(icon_name: str, color: str, title: str, body: str, meta: str = "") -> str:
+    meta_html = f'<span class="row-value">{meta}</span>' if meta else ""
+    return f"""
+        <div class="row stack">
+          <div class="row-head">
+            <span class="tile-icon {color}">{web_ui.icon(icon_name)}</span>
+            <div class="row-text"><div class="row-title">{title}</div></div>
+            {meta_html}
+          </div>
+          {body}
+        </div>"""
+
+
+def render_segmented(name: str, options: list[tuple[str, str]], selected: str, label: str) -> str:
+    items = "".join(
+        f'<label><input type="radio" name="{name}" value="{html.escape(value, quote=True)}"'
+        f'{" checked" if value == selected else ""}><span>{html.escape(text)}</span></label>'
+        for value, text in options
+    )
+    return f'<div class="segmented" role="radiogroup" aria-label="{label}">{items}</div>'
+
+
+def render_segmented_form(action: str, name: str, options: list[tuple[str, str]], selected: str, label: str, csrf_input: str) -> str:
+    return (
+        f'<form method="post" action="{action}" data-async data-autosave>{csrf_input}'
+        f"{render_segmented(name, options, selected, label)}</form>"
+    )
+
+
+def render_select_form(action: str, name: str, options_html: str, label: str, csrf_input: str, extra: str = "") -> str:
+    return (
+        f'<form method="post" action="{action}" data-async data-autosave{extra}>{csrf_input}'
+        f'<select class="select compact" name="{name}" aria-label="{label}">{options_html}</select></form>'
+    )
+
+
+def render_battery_pill(status: WebPlayerStatus) -> str:
+    level = status.battery_percent
+    hidden = "" if level >= 0 else " hidden"
+    classes = "pill"
+    if level >= 0 and level <= 15 and not status.charging:
+        classes += " is-low"
+    if status.charging:
+        classes += " is-charging"
+    fraction = max(0.06, level / 100) if level >= 0 else 0.5
+    return (
+        f'<span class="{classes}" data-battery style="--level:{fraction:.2f}" role="img" '
+        f'aria-label="Battery {max(level, 0)} %"{hidden}>'
+        f'<span class="battery-glyph"><i></i></span><span data-battery-text>{max(level, 0)} %</span></span>'
+    )
+
+
+def render_wifi_pill(wifi: WifiStatus) -> str:
+    connected = wifi.connected and wifi.ssid != SETUP_HOTSPOT_SSID
+    state = "Online" if connected else "Offline"
+    bad = "" if connected else " is-bad"
+    return f'<span class="pill{bad}" role="img" aria-label="Wi-Fi {state}"><span class="dot"></span>{web_ui.icon("wifi")}</span>'
+
+
+def render_status_panel(
+    wifi: WifiStatus,
+    abs_status: tuple[bool, str],
+    player_status: WebPlayerStatus | None = None,
+    bt_status: tuple[bool, str] = (False, "Not connected"),
+    csrf_token: str = "",
+) -> str:
+    """The 'Now' tab: the playing book on a stage, quick controls, connection tiles."""
+    abs_ok, abs_message = abs_status
+    bt_ok, bt_message = bt_status
+    status = player_status or WebPlayerStatus()
+    tiles = [
+        ("wifi", "blue", "Wi-Fi", "ok" if wifi.connected else "bad", render_wifi_status_value(wifi)),
+        ("server", "", "Audiobookshelf", "ok" if abs_ok else "bad",
+         "Connected" if abs_ok else render_audiobookshelf_status_value(abs_message)),
+    ]
+    if bt_ok:
+        tiles.append(("bluetooth", "blue", "Bluetooth", "ok", render_bluetooth_status_value(bt_message)))
+    tiles_html = "".join(
+        f"""
+      <div class="status-tile">
+        <span class="tile-icon {color}">{web_ui.icon(icon_name)}</span>
+        <div><div class="label">{label}</div><div class="value {state}">{value}</div></div>
+      </div>"""
+        for icon_name, color, label, state, value in tiles
+    )
+    return f"""
+    {render_player_status_value(status, csrf_token)}
+    <div class="quick" data-session-only>
+      <div class="quick-card">
+        <div class="quick-head"><span class="tile-icon night">{web_ui.icon("moon")}</span><strong>Night timer</strong><span class="meta" data-sleep-meta></span></div>
+        <div class="chips">
+          {render_choice_chip("sleep-choice", "15", "15 min", status.sleep_timer)}
+          {render_choice_chip("sleep-choice", "30", "30 min", status.sleep_timer)}
+          {render_choice_chip("sleep-choice", "chapter", "Chapter end", status.sleep_timer)}
+          {render_choice_chip("sleep-choice", "", "Off", status.sleep_timer)}
+        </div>
+      </div>
+      {render_output_quick_card(status)}
+      {render_profile_quick_card(status)}
+    </div>
+    <h3 class="section-label">Status</h3>
+    <div class="status-grid" aria-label="Player status">{tiles_html}
+    </div>
+    """
+
+
+def render_choice_chip(group: str, value: str, label: str, selected: str, icon_name: str = "") -> str:
+    active = value == selected
+    icon_html = web_ui.icon(icon_name) if icon_name else ""
+    return (
+        f'<button class="chip{" is-active" if active else ""}" type="button" data-{group}="{html.escape(value, quote=True)}" '
+        f'aria-pressed="{"true" if active else "false"}">{icon_html}<span>{html.escape(label)}</span></button>'
+    )
+
+
+def render_output_quick_card(status: WebPlayerStatus) -> str:
+    if not status.headphones_available:
+        return ""
+    return f"""
+      <div class="quick-card">
+        <div class="quick-head"><span class="tile-icon">{web_ui.icon("speaker")}</span><strong>Audio output</strong></div>
+        <div class="chips">
+          {render_choice_chip("output-choice", "speaker", "Speaker", status.output, "speaker")}
+          {render_choice_chip("output-choice", "headphones", "Headphones", status.output, "headphones")}
+        </div>
+      </div>"""
+
+
+def render_profile_quick_card(status: WebPlayerStatus) -> str:
+    if len(status.profiles) < 2:
+        return ""
+    chips = "".join(render_choice_chip("profile-choice", name, name, status.profile, "user") for name in status.profiles)
+    return f"""
+      <div class="quick-card">
+        <div class="quick-head"><span class="tile-icon yellow">{web_ui.icon("user")}</span><strong>Who is listening?</strong></div>
+        <div class="chips">{chips}</div>
+      </div>"""
+
+
 def render_player_status_value(status: WebPlayerStatus, csrf_token: str = "") -> str:
     volume = min(max(status.volume_percent, 0), 100)
-    state = "Playing" if status.is_playing else "Paused"
-    if status.muted or volume <= 0:
-        state = "Muted"
     button_action = "pause" if status.is_playing else "play"
-    button_text = "Pause" if status.is_playing else "Play"
-    title = html.escape(status.title) if status.has_session else "Nothing playing"
-    meta = f"{html.escape(state)} · {html.escape(render_time_info(status))}" if status.has_session else ""
-    hidden_class = "" if status.has_session else " hidden"
-    return """
-    <div class="status-value" data-now-playing data-has-session="{has_session}">
-      <div class="now-playing-title" data-now-playing-title>{title}</div>
-      <div class="now-playing-meta" data-now-playing-meta>{meta}</div>
-      <form class="playback-form{hidden_class}" data-playback-form method="post" action="/player">
-        {csrf_input}
-        <input data-playback-action type="hidden" name="action" value="{button_action}">
-        <button data-playback-button type="submit">{button_text}</button>
-      </form>
-      <form class="volume-form{hidden_class}" data-volume-form method="post" action="/player">
-        {csrf_input}
+    button_label = "Pause" if status.is_playing else "Play"
+    button_icon = web_ui.icon("pause" if status.is_playing else "play")
+    has = status.has_session
+    title = html.escape(status.title) if has else "Nothing playing"
+    hidden_class = "" if has else " hidden"
+    idle_hidden = " hidden" if has else ""
+    position = min(status.current_time, status.duration) if status.duration > 0 else status.current_time
+    progress = (100 * position / status.duration) if status.duration > 0 else 0
+    remaining = f"-{format_duration(status.duration - position)}" if status.duration > 0 else ""
+    cover = cover_url(status.item_id) if has else ""
+    return f"""
+    <article class="stage" data-now-playing data-has-session="{"1" if has else "0"}" data-playing="{"1" if status.is_playing else "0"}" aria-label="Currently Playing">
+      <div class="stage-backdrop" data-cover-backdrop></div>
+      <div class="cover">
+        <div class="cover-fallback"><img src="/assets/chapter-logo.png" alt=""></div>
+        <img data-cover alt=""{f' data-src="{cover}"' if cover else ""}>
+      </div>
+      <p class="eyebrow" data-now-playing-chapter>{html.escape(status.chapter) if has else ""}</p>
+      <h2 class="stage-title" data-now-playing-title>{title}</h2>
+      <p class="stage-author" data-now-playing-author>{html.escape(status.author) if has else ""}</p>
+      <p class="stage-hint{idle_hidden}" data-idle-only>Choose a book on the player with the menu knob – it shows up here.</p>
+      <div class="progress{hidden_class}" data-session-only>
+        <div class="progress-track"><div class="progress-fill" data-progress-fill style="width:{progress:.2f}%"></div></div>
+        <div class="progress-times"><span data-time-elapsed>{format_duration(position)}</span><span class="sr-only" data-now-playing-meta>{html.escape(render_time_info(status))}</span><span data-time-remaining>{remaining}</span></div>
+      </div>
+      <div class="transport{hidden_class}" data-session-only>
+        <button class="seek-button" type="button" data-seek="-30" aria-label="Back 30 seconds">{web_ui.icon("back30")}<b>30</b></button>
+        <form class="playback-form" data-playback-form method="post" action="/player">
+          {render_csrf_input(csrf_token)}
+          <input data-playback-action type="hidden" name="action" value="{button_action}">
+          <button class="play-button" data-playback-button type="submit" aria-label="{button_label}">{button_icon}</button>
+        </form>
+        <button class="seek-button" type="button" data-seek="30" aria-label="Forward 30 seconds">{web_ui.icon("fwd30")}<b>30</b></button>
+      </div>
+      <form class="volume-form{hidden_class}" data-volume-form data-session-only method="post" action="/player">
+        {render_csrf_input(csrf_token)}
         <input type="hidden" name="action" value="volume">
-        <div class="volume-icon" aria-hidden="true">&#128266;</div>
-        <input class="volume-slider" data-volume-slider aria-label="Volume" name="volume" type="range" min="0" max="100" value="{volume}">
+        {web_ui.icon("vol-low")}
+        <input class="volume-slider" data-volume-slider aria-label="Volume" name="volume" type="range" min="0" max="100" value="{volume}" style="--value:{volume}%">
         <div class="volume-percent" data-volume-percent>{volume}%</div>
       </form>
+    </article>"""
+
+
+def render_listening_card() -> str:
+    try:
+        summaries = summarize_listening()
+    except Exception as error:   # never break the setup page
+        print(f"Listening summary failed: {error}")
+        summaries = []
+    if not summaries:
+        return f'<div class="group empty">{web_ui.icon("listening")}<p>Nothing listened yet.</p></div>'
+    blocks = []
+    for summary in summaries:
+        name = html.escape(summary.name) if summary.name else "Player"
+        peak = max([seconds for _, seconds in summary.daily] + [1])
+        bars = []
+        for index, (day, seconds) in enumerate(summary.daily):
+            try:
+                weekday = WEEKDAY_SHORT[date.fromisoformat(day).weekday()]
+            except ValueError:
+                weekday = day[8:10]
+            height = max(3, round(100 * seconds / peak)) if seconds > 0 else 3
+            today = " is-today" if index == len(summary.daily) - 1 else ""
+            bars.append(
+                f'<div class="bar{today}" title="{html.escape(day[8:10])}.{html.escape(day[5:7])}. · {format_minutes(seconds)}">'
+                f'<i style="height:{height}%;animation-delay:{index * 40}ms"></i><span>{weekday}</span></div>'
+            )
+        books = "".join(
+            f"<li><span>{html.escape(title)}</span><span>{format_minutes(seconds)}</span></li>"
+            for title, seconds in summary.top_books[:5]
+        )
+        books_html = (
+            f'<h4 class="section-label" style="margin:18px 0 0">Most played (30 days)</h4><ol class="top-books">{books}</ol>'
+            if books else ""
+        )
+        last = f"last: {html.escape(summary.today_last)}" if summary.today_last else "not yet today"
+        blocks.append(
+            f"""
+    <article class="listen-card">
+      <div class="listen-head">
+        <span class="avatar" aria-hidden="true">{html.escape(name[:1].upper())}</span>
+        <div><h3>{name}</h3><p>{last}</p></div>
+      </div>
+      <div class="listen-stats">
+        <div class="stat"><b>{format_minutes_compact(summary.today_seconds)}</b><span>Today</span></div>
+        <div class="stat"><b>{format_minutes_compact(summary.today_evening_seconds)}</b><span>after 8 pm</span></div>
+        <div class="stat"><b>{format_minutes_compact(summary.week_seconds)}</b><span>7 days</span></div>
+      </div>
+      <div class="bars" role="img" aria-label="Last 7 days: {format_minutes(summary.week_seconds)}">{"".join(bars)}</div>
+      {books_html}
+    </article>"""
+        )
+    return "".join(blocks)
+
+
+def render_settings_card(config: AppConfig, csrf_token: str = "") -> str:
+    csrf_input = render_csrf_input(csrf_token)
+    speed_options = [(f"{speed:g}", f"{speed:g}×") for speed in PLAYBACK_SPEEDS]
+    sort_options = [(LIBRARY_SORT_TITLE, "Title"), (LIBRARY_SORT_AUTHOR, "Author"), (LIBRARY_SORT_ADDED, "Newest")]
+    brightness_options = [(str(level), f"{level}") for level in DISPLAY_BRIGHTNESS_LEVELS]
+    saver_options = [(SCREEN_SAVER_CHAPTER, "Name"), (SCREEN_SAVER_BOOKS, "Books"), (SCREEN_SAVER_CLOCK, "Clock")]
+
+    sleep_row = render_row(
+        "moon", "night", "Still listening? check",
+        render_toggle("/settings/sleep", config.sleep_timer_enabled, "Still listening? check", csrf_input, " data-reload"),
+        "Asks on the display whether anyone is still awake",
+    )
+    if config.sleep_timer_enabled:
+        sleep_row += render_row(
+            "moon", "night", "Ask after",
+            f'<form class="stepper" method="post" action="/settings/sleep" data-async data-autosave>{csrf_input}'
+            f'<input class="field" name="minutes" type="number" inputmode="numeric" min="{MIN_SLEEP_TIMER_MINUTES}" '
+            f'max="{MAX_SLEEP_TIMER_MINUTES}" step="1" value="{config.sleep_timer_minutes}" aria-label="Sleep timer minutes">'
+            "<span>min</span></form>",
+            "minutes of listening",
+        )
+    headphone_limit = ""
+    if config.headphones_enabled:
+        options = "".join(
+            f'<option value="{value}"{" selected" if value == config.headphone_max_percent else ""}>{value} %</option>'
+            for value in HEADPHONE_MAX_PERCENTS
+        )
+        headphone_limit = render_row(
+            "headphones", "blue", "Headphone volume limit",
+            render_select_form("/settings/headphones", "max_percent", options, "Headphone volume limit", csrf_input),
+        )
+    return f"""
+    <h3 class="section-label">Playback</h3>
+    <div class="group">
+      {render_stack_row("speed", "", "Playback speed", render_segmented_form("/settings/playback-speed", "playback_speed", speed_options, f"{config.playback_speed:g}", "Playback speed", csrf_input))}
+      {headphone_limit}
+      {sleep_row}
+    </div>
+    <h3 class="section-label">Library</h3>
+    <div class="group">
+      {render_stack_row("sort", "yellow", "Library order", render_segmented_form("/settings/library-order", "library_sort_mode", sort_options, config.library_sort_mode, "Library order", csrf_input))}
+      {render_row("stack", "", "Group series", render_toggle("/settings/group-series", config.group_series, "Group series", csrf_input))}
+      {render_row("check", "green", "Hide finished books", render_toggle("/settings/hide-finished", config.hide_finished, "Hide finished books", csrf_input))}
+    </div>
+    <h3 class="section-label">Display</h3>
+    <div class="group">
+      {render_stack_row("sun", "yellow", "Display brightness", render_segmented_form("/settings/display-brightness", "display_brightness_percent", brightness_options, str(config.display_brightness_percent), "Display brightness", csrf_input), "%")}
+      <div class="row stack">
+        <div class="row-head"><span class="tile-icon night">{web_ui.icon("screen")}</span><div class="row-text"><div class="row-title">Screen saver</div></div></div>
+        <form method="post" action="/settings/screensaver" data-async data-autosave>
+          {csrf_input}
+          {render_segmented("screen_saver_mode", saver_options, config.screen_saver_mode, "Screen saver style")}
+          <label class="field-label" for="screen_saver_word">Name on the screen saver</label>
+          <input class="field" id="screen_saver_word" name="screen_saver_word" maxlength="16" value="{html.escape(config.screen_saver_word, quote=True)}" placeholder="{html.escape(default_screen_saver_word(), quote=True)}" aria-label="Screen saver name">
+          <label class="field-label" for="screen_saver_dim">Dim level</label>
+          <select class="select" id="screen_saver_dim" name="screen_saver_dim_percent" aria-label="Screen saver dim level">{render_screen_saver_dim_options(config.screen_saver_dim_percent)}</select>
+        </form>
+      </div>
+    </div>
+    <h3 class="section-label">Controls</h3>
+    <div class="group">
+      {render_row("click", "grey", "Control knob click sound", render_toggle("/settings/click", config.control_click_enabled, "Control knob click sound", csrf_input))}
+      {render_row("voice", "red", "Spoken navigation", render_toggle("/settings/spoken-navigation", config.spoken_navigation_enabled, "Spoken navigation", csrf_input), "Reads menus aloud for children who cannot read yet")}
+    </div>
+    """
+
+
+def render_podcasts_card(config: AppConfig, csrf_token: str = "") -> str:
+    rows = [render_podcast_row(index, podcast) for index, podcast in enumerate(config.podcasts)]
+    rows.append(render_podcast_row(len(rows), None))
+    template = render_podcast_row(0, None).replace('id="podcast_url_0"', "").replace('for="podcast_url_0"', "")
+    count = len(config.podcasts)
+    meta = f'<span class="badge">{count}</span>' if count else ""
+    return f"""
+    <h3 class="section-label">Podcasts</h3>
+    <div class="group">
+      <details class="disclosure">
+        <summary><span class="tile-icon red">{web_ui.icon("podcast")}</span><div class="row-text"><div class="row-title">Podcasts</div><div class="row-sub">Show links from Apple Podcasts or RSS</div></div>{meta}<span class="chev">{web_ui.icon("chevron")}</span></summary>
+        <form class="podcast-form" method="post" action="/podcasts" data-async data-reload>
+          {render_csrf_input(csrf_token)}
+          <div data-podcast-rows>
+            {"".join(rows)}
+          </div>
+          <div class="disclosure-body">
+            <p class="section-foot" style="margin:0 0 12px">Paste the show link from podcasts.apple.com. RSS feed URLs also work. The player will show each podcast as a title and play the latest episode.</p>
+            <div class="btn-row">
+              <button class="btn secondary" type="button" data-add-podcast-row>{web_ui.icon("plus")}<span>Add row</span></button>
+              <button class="btn" type="submit">Save Podcasts</button>
+            </div>
+          </div>
+        </form>
+      </details>
+    </div>
+    <template id="podcast-row-template">{template.strip()}</template>
+    """
+
+
+def render_podcast_row(index: int, podcast: PodcastConfig | None) -> str:
+    podcast = podcast or PodcastConfig(url="")
+    metadata = podcast_metadata_label(podcast)
+    return """
+    <div class="podcast-row">
+      <div>
+        <label class="sr-only" for="podcast_url_{index}">Podcast URL</label>
+        <input class="field" id="podcast_url_{index}" name="podcast_url" type="url" inputmode="url" value="{url}" placeholder="https://podcasts.apple.com/...">
+        <div class="podcast-meta">{metadata}</div>
+      </div>
+      <button class="icon-button" type="button" data-remove-podcast-row aria-label="Remove">{icon}</button>
     </div>
     """.format(
-        has_session="1" if status.has_session else "0",
-        title=title,
-        meta=meta,
-        hidden_class=hidden_class,
-        volume=volume,
-        button_action=button_action,
-        button_text=button_text,
-        csrf_input=render_csrf_input(csrf_token),
+        index=index,
+        url=html.escape(podcast.url),
+        metadata=html.escape(metadata),
+        icon=web_ui.icon("close"),
     )
+
+
+def render_wifi_card(wifi: WifiStatus, csrf_token: str = "") -> str:
+    csrf_input = render_csrf_input(csrf_token)
+    if wifi.connected and wifi.ssid and wifi.ssid != SETUP_HOTSPOT_SSID:
+        return f"""
+    <h3 class="section-label">Wi-Fi</h3>
+    <div class="group">
+      <details class="disclosure">
+        <summary><span class="tile-icon blue">{web_ui.icon("wifi")}</span><div class="row-text"><div class="row-title">{html.escape(wifi.ssid)}</div><div class="row-sub ok">Connected</div></div><span class="chev">{web_ui.icon("chevron")}</span></summary>
+        <div class="disclosure-body">
+          <p class="section-foot" style="margin:0 0 12px">Forgetting this network will make the device form its own open Wi-Fi network. Connect to <code>{html.escape(SETUP_HOTSPOT_SSID)}</code>, then browse to <code>{html.escape(SETUP_HOTSPOT_URL)}</code>.</p>
+          <button class="btn danger" type="button" aria-expanded="false" aria-controls="confirm-forget" data-confirm-trigger="forget">Forget this WiFi network</button>
+        </div>
+        <div class="confirmation-panel" id="confirm-forget" data-confirm-panel="forget" hidden>
+          <strong>Forget {html.escape(wifi.ssid)}?</strong>
+          <p>The player leaves this network and opens its own setup network.</p>
+          <div class="confirmation-actions">
+            <button class="btn secondary" type="button" data-confirm-cancel>Cancel</button>
+            <form method="post" action="/wifi/forget">{csrf_input}<button class="btn danger solid" type="submit">Forget</button></form>
+          </div>
+        </div>
+      </details>
+    </div>"""
+    return f"""
+    <h3 class="section-label">Wi-Fi</h3>
+    <div class="group">
+      <div class="card-body">
+        <p>Connect to the open Wi-Fi network <code>{html.escape(SETUP_HOTSPOT_SSID)}</code>, then browse to <code>{html.escape(SETUP_HOTSPOT_URL)}</code>.</p>
+        <form method="post" action="/wifi">
+          {csrf_input}
+          <label class="field-label" for="wifi_ssid">Wi-Fi network name</label>
+          <input class="field" id="wifi_ssid" name="wifi_ssid" autocomplete="off" autocapitalize="off" required>
+          <label class="field-label" for="wifi_password">Wi-Fi password</label>
+          <input class="field" id="wifi_password" name="wifi_password" type="password" autocomplete="current-password">
+          <div class="btn-row"><button class="btn" type="submit">Connect to Wi-Fi</button></div>
+        </form>
+      </div>
+    </div>"""
+
+
+def render_audiobookshelf_card(config: AppConfig, abs_status: tuple[bool, str], server_url: str, csrf_token: str = "") -> str:
+    abs_ok, abs_message = abs_status
+    state_class = "ok" if abs_ok else "bad"
+    open_attr = "" if config.is_ready else " open"
+    return f"""
+    <h3 class="section-label">Audiobookshelf</h3>
+    <div class="group">
+      <details class="disclosure"{open_attr}>
+        <summary><span class="tile-icon">{web_ui.icon("server")}</span><div class="row-text"><div class="row-title">Audiobookshelf</div><div class="row-sub {state_class}">{audiobookshelf_summary(config, abs_status)}</div></div><span class="chev">{web_ui.icon("chevron")}</span></summary>
+        <div class="disclosure-body">
+          <p class="section-foot" style="margin:0">The password is sent only to your Audiobookshelf server. This player stores the returned user token.</p>
+          <form method="post" action="/login">
+            {render_csrf_input(csrf_token)}
+            <label class="field-label" for="server_url">Audiobookshelf server URL</label>
+            <input class="field" id="server_url" name="server_url" value="{server_url}" placeholder="https://books.example.com" inputmode="url" autocapitalize="off" required>
+            <label class="field-label" for="username">Username</label>
+            <input class="field" id="username" name="username" autocomplete="username" autocapitalize="off" required>
+            <label class="field-label" for="password">Password</label>
+            <input class="field" id="password" name="password" type="password" autocomplete="current-password" required>
+            <label class="field-label" for="profile_name">Profile name (optional)</label>
+            <input class="field" id="profile_name" name="profile_name" placeholder="e.g. a child's name">
+            <div class="btn-row"><button class="btn" type="submit">Log In Player</button></div>
+          </form>
+        </div>
+      </details>
+    </div>"""
+
+
+def render_profiles_card(config: AppConfig, csrf_token: str = "") -> str:
+    csrf_input = render_csrf_input(csrf_token)
+    if not config.profiles:
+        return """
+    <h3 class="section-label">Profiles</h3>
+    <div class="group"><div class="card-body"><p>No profiles yet. Log in above with a profile name to add one, e.g. one Audiobookshelf user per child.</p></div></div>"""
+    items = []
+    for index, profile in enumerate(config.profiles):
+        active = profile.name == config.active_profile
+        name = html.escape(profile.name)
+        user = html.escape(profile.username)
+        action = (
+            '<span class="badge ok">Active</span>'
+            if active
+            else f"""<form method="post" action="/profiles/activate" data-async data-reload>{csrf_input}
+              <input type="hidden" name="name" value="{name}">
+              <button class="btn secondary small" type="submit">Activate</button></form>"""
+        )
+        items.append(
+            f"""
+        <div class="row">
+          <span class="avatar" style="width:34px;height:34px;font-size:15px" aria-hidden="true">{html.escape(profile.name[:1].upper())}</span>
+          <div class="row-text"><div class="row-title">{name}</div><div class="row-sub">{user}</div></div>
+          {action}
+          <button class="icon-button" type="button" aria-label="Remove" aria-expanded="false" aria-controls="confirm-profile-{index}" data-confirm-trigger="profile-{index}">{web_ui.icon("reset")}</button>
+        </div>
+        <div class="confirmation-panel" id="confirm-profile-{index}" data-confirm-panel="profile-{index}" hidden>
+          <strong>Remove {name}?</strong>
+          <p>The login for this profile is deleted from the player. Listening progress stays on Audiobookshelf.</p>
+          <div class="confirmation-actions">
+            <button class="btn secondary" type="button" data-confirm-cancel>Cancel</button>
+            <form method="post" action="/profiles/remove" data-async data-reload>{csrf_input}
+              <input type="hidden" name="name" value="{name}">
+              <button class="btn danger solid" type="submit">Remove</button></form>
+          </div>
+        </div>"""
+        )
+    return f"""
+    <h3 class="section-label">Profiles</h3>
+    <div class="group">{"".join(items)}</div>
+    <p class="section-foot">With two or more profiles, hold the menu knob for 3 seconds on the player to switch.</p>"""
+
+
+def render_mqtt_card(config: AppConfig, csrf_token: str = "") -> str:
+    checked = " checked" if config.mqtt_enabled else ""
+    password_hint = "Saved - leave empty to keep" if config.mqtt_password else ""
+    state = (
+        f'<div class="row-sub ok">On · {html.escape(config.mqtt_host)}</div>'
+        if config.mqtt_enabled and config.mqtt_host
+        else '<div class="row-sub">Off</div>'
+    )
+    return f"""
+    <h3 class="section-label">Smart home</h3>
+    <div class="group">
+      <details class="disclosure">
+        <summary><span class="tile-icon blue">{web_ui.icon("home")}</span><div class="row-text"><div class="row-title">Home Assistant (MQTT)</div>{state}</div><span class="chev">{web_ui.icon("chevron")}</span></summary>
+        <div class="disclosure-body">
+          <p class="section-foot" style="margin:0">The player appears in Home Assistant automatically (MQTT discovery): status, title, chapter, battery, listening time, volume and play/pause.</p>
+          <form method="post" action="/settings/mqtt">
+            {render_csrf_input(csrf_token)}
+            <label class="field-label checkbox-label"><input type="checkbox" name="mqtt_enabled" value="1"{checked}> Enable MQTT</label>
+            <label class="field-label" for="mqtt_host">MQTT broker</label>
+            <input class="field" id="mqtt_host" name="mqtt_host" value="{html.escape(config.mqtt_host)}" placeholder="homeassistant.local" autocapitalize="off">
+            <label class="field-label" for="mqtt_port">Port</label>
+            <input class="field" id="mqtt_port" name="mqtt_port" type="number" inputmode="numeric" min="1" max="65535" value="{config.mqtt_port}">
+            <label class="field-label" for="mqtt_username">Username</label>
+            <input class="field" id="mqtt_username" name="mqtt_username" value="{html.escape(config.mqtt_username)}" autocomplete="off" autocapitalize="off">
+            <label class="field-label" for="mqtt_password">Password</label>
+            <input class="field" id="mqtt_password" name="mqtt_password" type="password" placeholder="{password_hint}" autocomplete="new-password">
+            <div class="btn-row"><button class="btn" type="submit">Save Home Assistant Settings</button></div>
+          </form>
+        </div>
+      </details>
+    </div>
+    <style>.checkbox-label {{ display: flex; gap: 10px; align-items: center; color: var(--text); font-size: 16px; font-weight: 500; }} .checkbox-label input {{ width: 20px; height: 20px; accent-color: var(--purple); margin: 0; }}</style>"""
+
+
+def render_bluetooth_card(config: AppConfig, bt_status: tuple[bool, str], csrf_token: str = "") -> str:
+    bt_ok, bt_message = bt_status
+    sub = render_bluetooth_status_value(bt_message) if config.bluetooth_enabled else "Off"
+    return f"""
+    <h3 class="section-label">Bluetooth</h3>
+    <div class="group">
+      {render_row("bluetooth", "blue", "Bluetooth", render_toggle("/settings/bluetooth", config.bluetooth_enabled, "Bluetooth", render_csrf_input(csrf_token)), sub)}
+    </div>
+    <p class="section-foot">Pair a speaker from the player's menu.</p>"""
+
+
+def render_system_card(csrf_token: str = "", config: AppConfig | None = None) -> str:
+    config = config or AppConfig()
+    csrf_input = render_csrf_input(csrf_token)
+    version = html.escape(__version__)
+    hardware_rows = (
+        render_row("screen", "night", "Display", render_select_form(
+            "/settings/display", "display_type", render_display_options(config.display_type), "Display", csrf_input,
+        ))
+        + render_row("speaker", "grey", "Amplifier off when idle",
+                     render_toggle("/settings/amp-idle", config.amp_idle_off, "Amplifier off when idle", csrf_input),
+                     "SD pin of the amplifier on GPIO 17 (pin 11)")
+        + render_row("headphones", "blue", "Headphone socket",
+                     render_toggle("/settings/headphones", config.headphones_enabled, "Headphone socket", csrf_input, " data-reload"),
+                     "3.5 mm jack of the Raspberry Pi")
+    )
+    return f"""
+    <div class="group">
+      <div class="version-hero">
+        <img src="/assets/icon-192.png" width="54" height="54" alt="">
+        <div style="flex:1;min-width:0">
+          <span class="row-sub" style="margin:0">Software Version</span>
+          <strong>v{version}</strong>
+          <span class="system-update-status" data-system-update-status aria-live="polite">Checking for updates...</span>
+        </div>
+        <span class="badge" data-update-badge hidden>New</span>
+      </div>
+      <p class="system-update-description" data-system-update-description hidden></p>
+      <div class="update-action">
+        <button class="btn yellow" type="button" aria-expanded="false" aria-controls="confirm-update" data-confirm-trigger="update" data-system-update-trigger hidden>{web_ui.icon("download")}<span>Update</span></button>
+      </div>
+      <div class="confirmation-panel update-confirmation" id="confirm-update" data-confirm-panel="update" hidden>
+        <strong>Install <span data-system-update-version>the latest release</span>?</strong>
+        <p>Playback will pause and the player controls may be unavailable for a few minutes. Your Wi-Fi, Audiobookshelf login, podcasts, and settings will be kept.</p>
+        <div class="confirmation-actions">
+          <button class="btn secondary" type="button" data-confirm-cancel>Cancel</button>
+          <form method="post" action="/system/update">{csrf_input}<button class="btn" type="submit">Install Update</button></form>
+        </div>
+      </div>
+    </div>
+    <h3 class="section-label">Storage</h3>
+    <div class="group">
+      {render_row("disk", "grey", "Offline storage",
+                  f'<form method="post" action="/settings/audio-cache/clear" data-async data-reload>{csrf_input}<button class="btn secondary small" type="submit">Clear</button></form>',
+                  html.escape(audio_cache_summary()))}
+    </div>
+    <h3 class="section-label">Device</h3>
+    <div class="group">
+      <div class="row">
+        <span class="tile-icon grey">{web_ui.icon("power")}</span>
+        <div class="row-text"><div class="row-title">Reboot</div><div class="row-sub">Restart the Chapter player without changing its settings.</div></div>
+        <button class="btn secondary small" type="button" aria-expanded="false" aria-controls="confirm-reboot" data-confirm-trigger="reboot">Reboot</button>
+      </div>
+      <div class="confirmation-panel" id="confirm-reboot" data-confirm-panel="reboot" hidden>
+        <strong>Are you sure you want to reboot?</strong>
+        <p>Playback will stop while the device restarts.</p>
+        <div class="confirmation-actions">
+          <button class="btn secondary" type="button" data-confirm-cancel>Cancel</button>
+          <form method="post" action="/system/reboot">{csrf_input}<button class="btn" type="submit">Reboot</button></form>
+        </div>
+      </div>
+      <details class="disclosure">
+        <summary><span class="tile-icon">{web_ui.icon("chip")}</span><div class="row-text"><div class="row-title">Hardware</div><div class="row-sub">Display, amplifier, headphone socket</div></div><span class="chev">{web_ui.icon("chevron")}</span></summary>
+        {hardware_rows}
+      </details>
+      <div class="row">
+        <span class="tile-icon red">{web_ui.icon("reset")}</span>
+        <div class="row-text"><div class="row-title">Factory reset</div><div class="row-sub">Clear this player and return it to Wi-Fi setup mode.</div></div>
+        <button class="btn danger small" type="button" aria-expanded="false" aria-controls="confirm-restore" data-confirm-trigger="restore">Restore</button>
+      </div>
+      <div class="confirmation-panel" id="confirm-restore" data-confirm-panel="restore" hidden>
+        <strong>Are you sure you want to restore the device to default settings?</strong>
+        <p>This clears the Audiobookshelf login, listening state, saved podcasts, and all saved Wi-Fi networks, and restores player settings to defaults. This cannot be undone.</p>
+        <div class="confirmation-actions">
+          <button class="btn secondary" type="button" data-confirm-cancel>Cancel</button>
+          <form method="post" action="/system/reset">{csrf_input}<button class="btn danger solid" type="submit">Restore Device</button></form>
+        </div>
+      </div>
+    </div>
+    <p class="footer-note">{APP_TITLE} · {html.escape(socket.gethostname())}</p>"""
+
+
+def format_minutes_compact(seconds: float) -> str:
+    minutes = int(round(max(0.0, seconds) / 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60}:{minutes % 60:02d} h"
+
+
+def audiobookshelf_summary(config: AppConfig, abs_status: tuple[bool, str]) -> str:
+    abs_ok, abs_message = abs_status
+    if not abs_ok:
+        return render_audiobookshelf_status_value(abs_message)
+    host = urlparse(config.server_url).netloc or config.server_url
+    user = config.username or ""
+    return html.escape(f"{user} · {host}" if user else host)
+
+
+def ui_texts_json() -> str:
+    texts = {key: i18n.web_text(value) for key, value in web_ui.SCRIPT_TEXTS.items()}
+    return script_json(texts)
+
+
+def script_json(data: object) -> str:
+    return json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
 
 
 def render_time_info(status: WebPlayerStatus) -> str:
@@ -2902,7 +2026,120 @@ def player_status_payload(status: WebPlayerStatus) -> dict:
         "updatedAt": status.updated_at,
         "isPlaying": status.is_playing,
         "volumePercent": volume,
+        "author": status.author,
+        "chapter": status.chapter,
+        "itemId": status.item_id,
+        "coverUrl": cover_url(status.item_id),
+        "batteryPercent": status.battery_percent,
+        "charging": status.charging,
+        "profile": status.profile,
+        "profiles": list(status.profiles),
+        "output": status.output,
+        "headphonesAvailable": status.headphones_available,
+        "sleepTimer": status.sleep_timer,
+        "sleepRemaining": status.sleep_remaining,
     }
+
+
+def load_cover(item_id: str) -> tuple[bytes, str] | None:
+    """Cover picture of the playing book, fetched from Audiobookshelf once and kept in memory.
+
+    The phone cannot ask Audiobookshelf itself (it has no token), so the player
+    passes the picture through.
+    """
+    if not item_id or not COVER_ID_PATTERN.match(item_id):
+        return None
+    with _cover_lock:
+        cached = _cover_cache.get(item_id)
+    if cached is not None:
+        return cached
+    config = load_config()
+    if not config.is_ready:
+        return None
+    try:
+        client = client_from_config(config, AudiobookshelfClient)
+        url = client.authenticated_media_url(f"/api/items/{item_id}/cover?width=640&format=jpeg")
+        with urllib.request.urlopen(url, timeout=COVER_TIMEOUT_SECONDS) as response:
+            body = response.read(4 * 1024 * 1024 + 1)
+            content_type = response.headers.get_content_type() or "image/jpeg"
+    except Exception as error:      # no cover is never an error for the page
+        print(f"Cover for {item_id} not available: {error}")
+        return None
+    if not body or len(body) > 4 * 1024 * 1024 or not content_type.startswith("image/"):
+        return None
+    with _cover_lock:
+        if len(_cover_cache) >= COVER_CACHE_ITEMS:
+            _cover_cache.pop(next(iter(_cover_cache)))
+        _cover_cache[item_id] = (body, content_type)
+    return body, content_type
+
+
+def device_display_name() -> str:
+    """'franzpro' -> 'Franz Pro', 'franz' -> 'Franz', 'chapter-kids' -> 'Chapter Kids'."""
+    name = (socket.gethostname() or "").split(".")[0].strip()
+    if not name:
+        return "Franz"
+    name = name.replace("-", " ").replace("_", " ")
+    if " " not in name and len(name) > 3 and name.lower().endswith("pro"):
+        name = name[:-3] + " pro"
+    return " ".join(part[:1].upper() + part[1:] for part in name.split())
+
+
+def device_subtitle(config: AppConfig) -> str:
+    if config.active_profile:
+        return f"Profile {config.active_profile}"
+    return "Audiobook player"
+
+
+def web_app_manifest() -> dict:
+    name = device_display_name()
+    return {
+        "name": name,
+        "short_name": name,
+        "description": APP_TITLE,
+        "id": "/",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "portrait",
+        "background_color": "#120c1d",
+        "theme_color": "#120c1d",
+        "lang": "de" if i18n.active() else "en",
+        "icons": [
+            {"src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+            {"src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+            {"src": "/assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+        ],
+    }
+
+
+# Used only where the browser allows it (https or localhost); plain http on the
+# home network works without it. Never caches the live page, only offers a
+# friendly page while the player is switched off.
+SERVICE_WORKER = """const OFFLINE = "chapter-offline-v1";
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(OFFLINE).then((cache) => cache.addAll(["/assets/icon-192.png"])));
+  self.skipWaiting();
+});
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("fetch", (event) => {
+  if (event.request.mode !== "navigate") return;
+  event.respondWith(fetch(event.request).catch(() => new Response(
+    '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#120c1d;color:#f4effc;' +
+    'font:17px -apple-system,system-ui,sans-serif;text-align:center"><div><img src="/assets/icon-192.png" width="96" ' +
+    'style="border-radius:22px"><p>Der Player ist gerade nicht erreichbar.<br>Ist er eingeschaltet und im WLAN?</p>' +
+    '<p><a style="color:#f7c928" href="/">Nochmal versuchen</a></p></div>',
+    {headers: {"Content-Type": "text/html; charset=utf-8"}}
+  )));
+});
+"""
+
+
+def cover_url(item_id: str) -> str:
+    if not item_id or not COVER_ID_PATTERN.match(item_id):
+        return ""
+    return f"/player/cover?id={item_id}"
 
 
 def player_status_event_signature(payload: dict) -> str:
@@ -2913,6 +2150,13 @@ def player_status_event_signature(payload: dict) -> str:
         "isPlaying": payload.get("isPlaying"),
         "volumePercent": payload.get("volumePercent"),
         "duration": payload.get("duration"),
+        "chapter": payload.get("chapter"),
+        "itemId": payload.get("itemId"),
+        "batteryPercent": payload.get("batteryPercent"),
+        "charging": payload.get("charging"),
+        "profile": payload.get("profile"),
+        "output": payload.get("output"),
+        "sleepTimer": payload.get("sleepTimer"),
     }
     return json.dumps(important, sort_keys=True, separators=(",", ":"))
 
@@ -2958,47 +2202,6 @@ def render_bluetooth_status_value(message: str) -> str:
         device_name = message[len(prefix) :]
         return f"Connected to <strong>{html.escape(device_name)}</strong>"
     return html.escape(message)
-
-
-def render_wifi_card(wifi: WifiStatus, csrf_token: str = "") -> str:
-    if wifi.connected and wifi.ssid and wifi.ssid != SETUP_HOTSPOT_SSID:
-        return """
-        <section class="card" aria-labelledby="wifi-heading">
-          <h2 id="wifi-heading">Wi-Fi</h2>
-          <p class="hint">Connected to <strong>{ssid}</strong>.</p>
-          <p class="hint">Forgetting this network will make the device form its own open Wi-Fi network. Connect to <code>{hotspot_ssid}</code>, then browse to <code>{hotspot_url}</code>.</p>
-          <form method="post" action="/wifi/forget">
-            {csrf_input}
-            <button type="submit">Forget this WiFi network</button>
-          </form>
-        </section>
-        """.format(
-            ssid=html.escape(wifi.ssid),
-            hotspot_ssid=html.escape(SETUP_HOTSPOT_SSID),
-            hotspot_url=html.escape(SETUP_HOTSPOT_URL),
-            csrf_input=render_csrf_input(csrf_token),
-        )
-
-    return """
-    <section class="card" aria-labelledby="wifi-heading">
-      <h2 id="wifi-heading">Wi-Fi</h2>
-      <p class="hint">Connect to the open Wi-Fi network <code>{hotspot_ssid}</code>, then browse to <code>{hotspot_url}</code>.</p>
-      <form method="post" action="/wifi">
-        {csrf_input}
-        <label for="wifi_ssid">Wi-Fi network name</label>
-        <input id="wifi_ssid" name="wifi_ssid" autocomplete="off" required>
-
-        <label for="wifi_password">Wi-Fi password</label>
-        <input id="wifi_password" name="wifi_password" type="password" autocomplete="current-password">
-
-        <button type="submit">Connect to Wi-Fi</button>
-      </form>
-    </section>
-    """.format(
-        hotspot_ssid=html.escape(SETUP_HOTSPOT_SSID),
-        hotspot_url=html.escape(SETUP_HOTSPOT_URL),
-        csrf_input=render_csrf_input(csrf_token),
-    )
 
 
 def login_username(login_data: dict, fallback: str) -> str:

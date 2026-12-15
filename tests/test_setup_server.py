@@ -11,13 +11,14 @@ from abs_kids_player.config import (
     LIBRARY_SORT_AUTHOR,
     LIBRARY_SORT_TITLE,
     SCREEN_SAVER_BOOKS,
-    SCREEN_SAVER_CLOCK,
     AppConfig,
     PodcastConfig,
 )
 from abs_kids_player.bluetooth_audio import BluetoothDevice
 from abs_kids_player.player_control import WebPlayerStatus
+from abs_kids_player import web_ui
 from abs_kids_player.setup_server import (
+    ASSET_DIR,
     PAGE,
     MAX_POST_BODY_BYTES,
     SYSTEM_ACTION_DELAY_SECONDS,
@@ -50,6 +51,7 @@ from abs_kids_player.setup_server import (
     save_spoken_navigation_setting,
     saved_username,
     SetupHandler,
+    web_app_manifest,
 )
 from abs_kids_player.wifi import SETUP_HOTSPOT_SSID, WifiStatus
 
@@ -103,31 +105,41 @@ class SetupServerTest(unittest.TestCase):
 
         self.assertNotIn("Setup Server", html)
         self.assertIn("Connected to <strong>Chapter WiFi</strong>", html)
-        self.assertIn("Logged in to <strong>https://books.example.com</strong> as <strong>chapter</strong>", html)
+        self.assertIn(">Connected</div>", html)
         self.assertIn("Bluetooth", html)
         self.assertIn("Connected to <strong>Playroom Speaker</strong>", html)
         self.assertNotIn("Software Version", html)
-        self.assertIn("Currently Playing", html)
+        self.assertIn('aria-label="Currently Playing"', html)
         self.assertIn("The Hobbit", html)
         self.assertIn("data-now-playing-title", html)
         self.assertIn("data-now-playing-meta", html)
         self.assertIn("data-playback-form", html)
         self.assertIn("data-playback-action", html)
         self.assertIn("data-playback-button", html)
-        self.assertNotIn("data-live-source", html)
         self.assertIn('name="action" value="pause"', html)
         self.assertNotIn('name="action" value="play"', html)
-        self.assertIn('class="volume-icon"', html)
-        self.assertIn("&#128266;", html)
+        self.assertIn('aria-label="Pause"', html)
         self.assertIn('data-volume-percent>45%</div>', html)
         self.assertIn('data-volume-slider', html)
         self.assertIn('name="volume" type="range"', html)
-        self.assertNotIn(">Set</button>", html)
+        self.assertIn('data-seek="-30"', html)
+        self.assertIn('data-seek="30"', html)
+        self.assertIn('data-sleep-choice="chapter"', html)
+        self.assertIn('style="width:20.00%"', html)
 
-    def test_status_categories_use_full_width_rows(self) -> None:
-        self.assertIn("grid-template-columns: 1fr;", PAGE)
-        self.assertIn("grid-template-columns: minmax(140px, 180px) minmax(0, 1fr);", PAGE)
-        self.assertIn("overflow-wrap: anywhere;", PAGE)
+    def test_page_is_an_installable_web_app(self) -> None:
+        self.assertIn('<link rel="manifest" href="/manifest.webmanifest">', PAGE)
+        self.assertIn('<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">', PAGE)
+        self.assertIn('name="apple-mobile-web-app-capable" content="yes"', PAGE)
+        self.assertIn("viewport-fit=cover", PAGE)
+        manifest = web_app_manifest()
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["start_url"], "/")
+        purposes = {icon["purpose"] for icon in manifest["icons"]}
+        self.assertEqual(purposes, {"any", "maskable"})
+        for icon in manifest["icons"]:
+            path = ASSET_DIR / icon["src"].rsplit("/", 1)[1]
+            self.assertTrue(path.read_bytes().startswith(b"\x89PNG"), path)
 
     def test_saved_login_does_not_add_redundant_page_message(self) -> None:
         handler = object.__new__(SetupHandler)
@@ -154,16 +166,17 @@ class SetupServerTest(unittest.TestCase):
 
         page = handler.wfile.getvalue().decode("utf-8")
         self.assertNotIn("This player already has an Audiobookshelf login saved.", page)
-        self.assertIn("Logged in to <strong>https://books.example.com</strong> as <strong>chapter</strong>", page)
+        self.assertIn("chapter · books.example.com", page)
+        self.assertNotIn('class="notice', page)
 
-    def test_status_panel_shows_bluetooth_disconnected_by_default(self) -> None:
+    def test_status_panel_hides_bluetooth_tile_without_device(self) -> None:
         html = render_status_panel(
             WifiStatus(connected=True, ssid="Chapter WiFi"),
             (True, "Logged in to https://books.example.com as chapter"),
         )
 
-        self.assertIn("Bluetooth", html)
-        self.assertIn("Not connected", html)
+        self.assertNotIn(">Bluetooth<", html)
+        self.assertIn(">Audiobookshelf<", html)
 
     def test_bluetooth_status_reports_connected_device_name(self) -> None:
         with patch(
@@ -181,9 +194,10 @@ class SetupServerTest(unittest.TestCase):
 
         self.assertIn("Nothing playing", html)
         self.assertIn('data-has-session="0"', html)
-        self.assertIn('class="playback-form hidden"', html)
+        self.assertIn('class="transport hidden"', html)
         self.assertIn('class="volume-form hidden"', html)
         self.assertIn('action="/player"', html)
+        self.assertIn("Choose a book on the player", html)
 
     def test_player_status_value_shows_play_button_when_paused(self) -> None:
         html = render_player_status_value(
@@ -191,7 +205,8 @@ class SetupServerTest(unittest.TestCase):
         )
 
         self.assertIn('name="action" value="play"', html)
-        self.assertIn(">Play</button>", html)
+        self.assertIn('aria-label="Play"', html)
+        self.assertIn('data-icon="play"', html)
         self.assertNotIn('name="action" value="pause"', html)
 
     def test_player_status_payload_reports_contextual_button_state(self) -> None:
@@ -238,63 +253,31 @@ class SetupServerTest(unittest.TestCase):
         enabled = render_settings_card(AppConfig(control_click_enabled=True))
         disabled = render_settings_card(AppConfig(control_click_enabled=False))
 
-        self.assertIn("<h2 id=\"settings-heading\">Settings</h2>", enabled)
-        self.assertIn('class="settings-list"', enabled)
-        self.assertIn('class="settings-row"', enabled)
-        self.assertIn('class="setting-name">Control knob click sound</div>', enabled)
-        self.assertNotIn('class="setting-name">Control knob click sound</div>\n            <div class="setting-state">', enabled)
-        self.assertIn('class="toggle-button is-on"', enabled)
-        self.assertIn('aria-pressed="true"', enabled)
-        self.assertIn("Disable control knob click sound", enabled)
-        self.assertIn('name="enabled" value="0"', enabled)
-        self.assertIn('class="toggle-button"', disabled)
-        self.assertIn('aria-pressed="false"', disabled)
-        self.assertIn("Enable control knob click sound", disabled)
-        self.assertIn('name="enabled" value="1"', disabled)
-        self.assertIn('class="setting-name">Spoken navigation</div>', enabled)
+        self.assertIn('class="section-label">Playback</h3>', enabled)
+        self.assertIn('class="row-title">Control knob click sound</div>', enabled)
+        click = enabled.split('action="/settings/click"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('class="toggle-button is-on"', click)
+        self.assertIn('aria-pressed="true"', click)
+        self.assertIn('name="enabled" value="0"', click)
+        self.assertIn("data-async", enabled.split('action="/settings/click"', 1)[1][:20])
+        click_off = disabled.split('action="/settings/click"', 1)[1].split("</form>", 1)[0]
+        self.assertIn('class="toggle-button"', click_off)
+        self.assertIn('aria-pressed="false"', click_off)
+        self.assertIn('name="enabled" value="1"', click_off)
+        self.assertIn('class="row-title">Spoken navigation</div>', enabled)
         self.assertIn('action="/settings/spoken-navigation"', enabled)
-        self.assertIn("Enable spoken navigation", enabled)
-        spoken_enabled = render_settings_card(AppConfig(spoken_navigation_enabled=True))
-        self.assertIn("Disable spoken navigation", spoken_enabled)
-        self.assertIn('class="setting-name">Library order</div>', enabled)
-        self.assertNotIn('class="setting-name">Library order</div>\n            <div class="setting-state">', enabled)
-        self.assertIn('action="/settings/library-order"', enabled)
-        self.assertIn('<option value="title" selected>Title</option>', enabled)
-
+        self.assertIn('action="/settings/library-order" data-async data-autosave', enabled)
+        self.assertIn('name="library_sort_mode" value="title" checked', enabled)
         author_order = render_settings_card(AppConfig(library_sort_mode=LIBRARY_SORT_AUTHOR))
-        self.assertIn('<option value="author" selected>Author (last name)</option>', author_order)
-        self.assertIn('class="setting-name">Playback speed</div>', enabled)
+        self.assertIn('name="library_sort_mode" value="author" checked', author_order)
         self.assertIn('action="/settings/playback-speed"', enabled)
-        self.assertIn('<option value="1" selected>1x</option>', enabled)
+        self.assertIn('name="playback_speed" value="1" checked', enabled)
         faster_playback = render_settings_card(AppConfig(playback_speed=1.5))
-        self.assertIn('<option value="1.5" selected>1.5x</option>', faster_playback)
-        self.assertIn('<option value="2">2x</option>', faster_playback)
-        self.assertIn('class="setting-name">Screen saver</div>', enabled)
-        self.assertNotIn('class="setting-name">Screen saver</div>\n            <div class="setting-state">', enabled)
+        self.assertIn('name="playback_speed" value="1.5" checked', faster_playback)
+        self.assertIn('name="playback_speed" value="2">', faster_playback)
+        self.assertIn('class="row-title">Screen saver</div>', enabled)
         self.assertIn('action="/settings/screensaver"', enabled)
         self.assertIn('aria-label="Screen saver dim level"', enabled)
-        self.assertIn('<option value="15" selected>15%</option>', enabled)
-        self.assertIn('<option value="chapter" selected>Device name</option>', enabled)
-
-        clock = render_settings_card(AppConfig(screen_saver_mode=SCREEN_SAVER_CLOCK, screen_saver_dim_percent=10))
-        self.assertIn('<option value="clock" selected>Digital clock</option>', clock)
-        self.assertIn('<option value="10" selected>10% (darkest)</option>', clock)
-
-        sleep_disabled = render_settings_card(AppConfig(sleep_timer_enabled=False, sleep_timer_minutes=45))
-        self.assertIn('class="setting-name">Sleep timer</div>', sleep_disabled)
-        self.assertNotIn('class="setting-name">Sleep timer</div>\n            <div class="setting-state">', sleep_disabled)
-        self.assertNotIn('aria-label="Sleep timer minutes"', sleep_disabled)
-        self.assertNotIn("minutes of listening", sleep_disabled)
-
-        sleep_enabled = render_settings_card(AppConfig(sleep_timer_enabled=True, sleep_timer_minutes=45))
-        self.assertIn('class="setting-name">Sleep timer</div>', sleep_enabled)
-        self.assertNotIn('class="setting-name">Sleep timer</div>\n            <div class="setting-state">', sleep_enabled)
-        self.assertIn('action="/settings/sleep"', sleep_enabled)
-        self.assertIn("Ask after", sleep_enabled)
-        self.assertIn('aria-label="Sleep timer minutes"', sleep_enabled)
-        self.assertIn('value="45"', sleep_enabled)
-        self.assertIn("minutes of listening", sleep_enabled)
-        self.assertNotIn('class="setting-name">Listening time</div>', sleep_enabled)
 
     def test_save_click_setting_preserves_login_config(self) -> None:
         podcasts = [PodcastConfig(url="https://podcasts.apple.com/us/podcast/example/id123", title="Example")]
@@ -448,7 +431,8 @@ class SetupServerTest(unittest.TestCase):
             )
         )
 
-        self.assertIn("<h2 id=\"podcasts-heading\">Podcasts</h2>", html)
+        self.assertIn('class="section-label">Podcasts</h3>', html)
+        self.assertIn('id="podcast-row-template"', html)
         self.assertIn("Paste the show link from podcasts.apple.com", html)
         self.assertIn('action="/podcasts"', html)
         self.assertIn('name="podcast_url"', html)
@@ -674,23 +658,22 @@ class SetupServerTest(unittest.TestCase):
 
     def test_admin_page_groups_controls_into_accessible_tabs(self) -> None:
         self.assertIn("<title>Franz und Franz Pro</title>", PAGE)
-        self.assertIn("<h1>Franz und Franz Pro</h1>", PAGE)
+        self.assertIn('<h1 class="sr-only">Franz und Franz Pro</h1>', PAGE)
         self.assertIn('class="app-brand"', PAGE)
         self.assertIn('class="app-logo" src="/assets/chapter-logo.png"', PAGE)
-        self.assertIn('width="84" height="63" alt=""', PAGE)
         self.assertIn('<link rel="icon" type="image/png" href="/assets/chapter-logo.png">', PAGE)
         self.assertNotIn("Administration", PAGE)
-        self.assertIn('role="tablist"', PAGE)
-        for tab_name in ("overview", "settings", "podcasts", "connections", "system"):
+        self.assertIn('<nav class="dock" role="tablist"', PAGE)
+        for tab_name in ("overview", "listening", "settings", "connections", "system"):
             self.assertIn(f'data-tab-target="{tab_name}"', PAGE)
             self.assertIn(f'data-tab-panel="{tab_name}"', PAGE)
-        self.assertIn('data-tab-target="system">System</button>', PAGE)
         self.assertNotIn('data-tab-target="reset"', PAGE)
         self.assertIn('aria-selected="true"', PAGE)
-        self.assertIn('window.localStorage.setItem(tabStorageKey, tabName)', PAGE)
-        self.assertIn('window.localStorage.getItem(tabStorageKey)', PAGE)
-        self.assertIn('event.key === "ArrowRight"', PAGE)
-        self.assertIn('event.key === "ArrowLeft"', PAGE)
+        script = web_ui.SCRIPT
+        self.assertIn('window.localStorage.setItem(tabStorageKey, tabName)', script)
+        self.assertIn('window.localStorage.getItem(tabStorageKey)', script)
+        self.assertIn('event.key === "ArrowRight"', script)
+        self.assertIn('event.key === "ArrowLeft"', script)
 
     def test_rendered_admin_page_protects_every_post_form_with_csrf_token(self) -> None:
         handler = object.__new__(SetupHandler)
@@ -764,16 +747,14 @@ class SetupServerTest(unittest.TestCase):
     def test_system_card_shows_version_and_uses_in_page_confirmations(self) -> None:
         html = render_system_card()
 
-        self.assertIn('<h2 id="system-heading">System</h2>', html)
         self.assertIn("Software Version", html)
-        self.assertIn(f'<strong class="system-version-number">v{__version__}</strong>', html)
-        self.assertNotIn("<h3>Software Update</h3>", html)
+        self.assertIn(f"<strong>v{__version__}</strong>", html)
         self.assertIn('data-system-update-status', html)
         self.assertIn('data-system-update-description', html)
         self.assertIn('data-confirm-trigger="update"', html)
         self.assertIn('data-confirm-panel="update" hidden', html)
         self.assertIn('action="/system/update"', html)
-        self.assertIn("Restore Device to Default Settings", html)
+        self.assertIn("Factory reset", html)
         self.assertIn('data-confirm-trigger="reboot"', html)
         self.assertIn('data-confirm-panel="reboot" hidden', html)
         self.assertIn("Are you sure you want to reboot?", html)
@@ -782,15 +763,17 @@ class SetupServerTest(unittest.TestCase):
         self.assertIn('data-confirm-panel="restore" hidden', html)
         self.assertIn("Are you sure you want to restore the device to default settings?", html)
         self.assertIn('action="/system/reset"', html)
-        self.assertNotIn("window.confirm", PAGE)
-        self.assertIn('request.open("GET", "/system/update/status", true)', PAGE)
-        self.assertIn("refreshSystemUpdateStatus()", PAGE)
-        self.assertIn("softwareUpdateWasInstalling = true", PAGE)
-        self.assertIn('statusText.textContent = "Finishing update..."', PAGE)
-        self.assertIn("softwareUpdateWasInstalling ? 2000", PAGE)
-        self.assertIn('window.location.replace("/")', PAGE)
-        self.assertIn('description.hidden = !description.textContent.trim()', PAGE)
-        self.assertNotIn("This player is running the latest stable version of Chapter.", PAGE)
+        self.assertIn('action="/settings/display"', html)
+        self.assertIn('action="/settings/amp-idle"', html)
+        script = web_ui.SCRIPT
+        self.assertNotIn("window.confirm", script)
+        self.assertIn('fetch("/system/update/status"', script)
+        self.assertIn("refreshSystemUpdateStatus()", script)
+        self.assertIn("softwareUpdateWasInstalling = true", script)
+        self.assertIn('statusText.textContent = "Finishing update..."', script)
+        self.assertIn("softwareUpdateWasInstalling ? 2000", script)
+        self.assertIn('window.location.replace("/")', script)
+        self.assertIn('description.hidden = !description.textContent.trim()', script)
 
     def test_logo_asset_is_served_as_cached_png(self) -> None:
         handler = object.__new__(SetupHandler)
@@ -810,23 +793,22 @@ class SetupServerTest(unittest.TestCase):
         handler.end_headers.assert_called_once_with()
 
     def test_admin_page_uses_sse_with_polling_fallback(self) -> None:
-        self.assertIn('new EventSource("/player/events")', PAGE)
-        self.assertIn("source.onmessage", PAGE)
-        self.assertNotIn('addEventListener("status"', PAGE)
-        self.assertNotIn("Live updates:", PAGE)
+        script = web_ui.SCRIPT
+        self.assertIn('new EventSource("/player/events")', script)
+        self.assertIn("source.onmessage", script)
         self.assertNotIn("http-equiv=\"refresh\"", PAGE)
-        self.assertNotIn("window.setInterval(refreshPlayerStatus, 5000)", PAGE)
-        self.assertIn("fallbackPollTimer = window.setInterval(refreshPlayerStatus, 1000)", PAGE)
-        self.assertIn("pendingPlaybackAction", PAGE)
-        self.assertIn("setPendingPlayback", PAGE)
-        self.assertNotIn("applyOptimisticPlayback", PAGE)
+        self.assertIn("fallbackPollTimer = window.setInterval(refreshPlayerStatus, 1500)", script)
+        self.assertIn("pendingPlaybackAction", script)
+        self.assertIn('"X-Requested-With": "fetch"', script)
 
     def test_wifi_card_shows_forget_button_when_connected_to_home_wifi(self) -> None:
         html = render_wifi_card(WifiStatus(connected=True, ssid="Chapter WiFi"))
 
-        self.assertIn("Connected to <strong>Chapter WiFi</strong>", html)
+        self.assertIn(">Chapter WiFi</div>", html)
         self.assertIn("open Wi-Fi network", html)
         self.assertIn("Forget this WiFi network", html)
+        self.assertIn('data-confirm-panel="forget" hidden', html)
+        self.assertIn('action="/wifi/forget"', html)
         self.assertNotIn("password", html.lower())
         self.assertNotIn('action="/wifi"', html)
 

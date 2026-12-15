@@ -3,24 +3,26 @@
 > **Deutsche Fassung** von [chrismtopher/chapter](https://github.com/chrismtopher/chapter) mit deutscher Oberfläche, abschaltbarem Bluetooth und Leistungsverbesserungen für den Raspberry Pi Zero. Installation:
 >
 > ```bash
-> curl -fsSL https://raw.githubusercontent.com/Mgns55/chapter-ger/v0.4.0/scripts/install-raspberry-pi.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/Mgns55/chapter-ger/v0.5.0/scripts/install-raspberry-pi.sh | bash
 > ```
 >
 > **Zusätzlich in dieser Fassung**
 >
-> - **Serien** erscheinen im Menü als ein Eintrag; erst nach Auswahl kommen die einzelnen Folgen (in Reihenfolge). Abschaltbar unter *Einstellungen → Serien zusammenfassen*.
+> - **Serien** erscheinen im Menü als ein Eintrag; erst nach Auswahl kommen die einzelnen Folgen (in Reihenfolge). Abschaltbar unter *Optionen → Serien zusammenfassen*.
 > - **Offline-Speicher**: gehörte Bücher liegen danach auf der SD-Karte, starten sofort und laufen auch ohne WLAN.
-> - **Profile** (z. B. ein Audiobookshelf-Benutzer pro Kind): unter *Einrichtung* mit Profilname anmelden; am Player Menü-Knopf 3 Sekunden halten zum Wechseln (wenn Bluetooth aus ist).
+> - **Profile** (z. B. ein Audiobookshelf-Benutzer pro Kind): unter *Verbindung → Audiobookshelf* mit Profilname anmelden; am Player Menü-Knopf 3 Sekunden halten zum Wechseln (wenn Bluetooth aus ist).
 > - **Akku** (PiSugar 3 / 3 Plus, wird automatisch erkannt): Ladestand im Display, Ansage bei 15 %, sauberes Herunterfahren bei 5 %.
-> - **3,12″-Display** (SSD1322, z. B. UN312-5664-7): unter *Einstellungen → Display* wählen; lange Titel stehen dort zweizeilig. Steht das Bild auf dem Kopf: „3,12 Zoll gedreht“.
-> - **Kein Knacken**: Verstärker im Leerlauf abschalten – dazu den SD-Pin des MAX98357A mit GPIO 17 (Pin 11) verbinden und unter *Einstellungen* einschalten.
+> - **3,12″-Display** (SSD1322, z. B. UN312-5664-7): unter *System → Hardware → Display* wählen; lange Titel stehen dort zweizeilig. Steht das Bild auf dem Kopf: „3,12 Zoll gedreht“.
+> - **Kein Knacken**: Verstärker im Leerlauf abschalten – dazu den SD-Pin des MAX98357A mit GPIO 17 (Pin 11) verbinden und unter *System → Hardware* einschalten.
 > - **Home Assistant** per MQTT (automatische Erkennung): Status, Titel, Kapitel, Akku, Hörzeit, Lautstärke, Abspielen/Pause, Profilwahl.
-> - **Kopfhörer** (optional, Buchse an der Klinke des Pi): unter *Einstellungen → Kopfhörerbuchse* einschalten; Umschalten über das Schnellmenü (Menü-Knopf 3 Sekunden halten), die Setup-Seite oder Home Assistant. Eigene Höchstlautstärke für Kopfhörer.
+> - **Kopfhörer** (optional, Buchse an der Klinke des Pi): unter *System → Hardware → Kopfhörerbuchse* einschalten; Umschalten über das Schnellmenü (Menü-Knopf 3 Sekunden halten), die Setup-Seite oder Home Assistant. Eigene Höchstlautstärke für Kopfhörer.
 > - **Flüssige Bedienung beim Hören** (v0.3.32): Dateiwechsel, WLAN-Abfrage und Lautstärke-Blenden laufen im Hintergrund, die Bibliothek wird während der Wiedergabe nur noch alle 15 Minuten in schlanker Form geladen.
 > - **Uhr als Bildschirmschoner** im 24-Stunden-Format.
 > - **Einschlaf-Timer am Gerät**: im Abspiel-Bildschirm auf *Nacht* → 15 Min, 30 Min oder Kapitelende; die Restzeit steht dann auf dem Knopf.
-> - **Sortierung nach Datum hinzugefügt** (neueste zuerst) und **abgeschlossene Hörbücher ausblenden** unter *Einstellungen*.
-> - **Hörzeit-Übersicht** für Eltern auf der Übersichtsseite: heute, letzte 7 Tage, meistgehörte Bücher, Hören nach 20 Uhr.
+> - **Sortierung nach Datum hinzugefügt** (neueste zuerst) und **abgeschlossene Hörbücher ausblenden** unter *Optionen*.
+> - **Hörzeit-Übersicht** für Eltern im Bereich *Hörzeit*: heute, letzte 7 Tage als Balken, meistgehörte Bücher, Hören nach 20 Uhr.
+> - **Web-App fürs Handy** (v0.5.0): Dock mit *Jetzt · Hörzeit · Optionen · Verbindung · System*; auf *Jetzt* das laufende Hörbuch mit Cover, Kapitel, Fortschritt, ±30 s, Lautstärke, Nacht-Timer, Ausgabe und Profilwahl. Einstellungen speichern sofort. Hell/Dunkel folgt dem Handy.
+>   Installieren: Setup-Seite (z. B. `http://franz.local`) im Safari öffnen → Teilen → *Zum Home-Bildschirm*. Unter Android in Chrome: Menü → *Zum Startbildschirm hinzufügen*.
 
 [![CI](https://github.com/chrismtopher/chapter/actions/workflows/ci.yml/badge.svg)](https://github.com/chrismtopher/chapter/actions/workflows/ci.yml)
 

@@ -35,6 +35,9 @@ class WebPlayerStatus:
     profiles: tuple[str, ...] = ()
     output: str = "speaker"            # "speaker" or "headphones"
     headphones_available: bool = False
+    item_id: str = ""                  # Audiobookshelf library item, for the cover picture
+    sleep_timer: str = ""              # "", "15", "30" or "chapter"
+    sleep_remaining: int = 0           # seconds left on a 15/30 minute timer
 
     @property
     def has_session(self) -> bool:
@@ -81,6 +84,9 @@ def load_web_player_status() -> WebPlayerStatus:
         profiles=tuple(str(p) for p in data.get("profiles", []) if isinstance(p, str)),
         output="headphones" if data.get("output") == "headphones" else "speaker",
         headphones_available=bool(data.get("headphones_available")),
+        item_id=str(data.get("item_id", "")),
+        sleep_timer=str(data.get("sleep_timer", "")) if data.get("sleep_timer") in ("15", "30", "chapter") else "",
+        sleep_remaining=clamp_int(data.get("sleep_remaining"), 0, 24 * 3600, 0),
     )
 
 

@@ -393,7 +393,11 @@ PROFILE_SWITCH_FRAME = TwoLineFrame("Switching profile", "Please wait")
 STATUS_EXTRAS: dict = {
     "battery_percent": -1, "charging": False, "profile": "", "profiles": (),
     "output": "speaker", "headphones_available": False,
+    "sleep_timer": "", "sleep_remaining": 0,
 }
+# Nacht-Timer chosen on the setup page: None = nothing pending, "" = off, "15" / "30" / "chapter"
+PENDING_SLEEP_REQUEST: dict = {"value": None}
+WEB_SEEK_LIMIT_SECONDS = 600
 # "speaker" / "headphones" requested from the setup page or Home Assistant, handled by the main loop
 PENDING_OUTPUT_REQUEST: dict = {"value": ""}
 HEADPHONES_FRAME = TwoLineFrame("Headphones", "Speaker off")
@@ -911,6 +915,8 @@ def web_status_for_playback(
         profiles=tuple(STATUS_EXTRAS["profiles"]),
         output=STATUS_EXTRAS["output"],
         headphones_available=STATUS_EXTRAS["headphones_available"],
+        sleep_timer=STATUS_EXTRAS["sleep_timer"],
+        sleep_remaining=STATUS_EXTRAS["sleep_remaining"],
     )
     if playback.session is None:
         return WebPlayerStatus(volume_percent=volume_percent, muted=muted or volume_percent <= 0, **extras)
@@ -923,6 +929,7 @@ def web_status_for_playback(
         volume_percent=volume_percent,
         muted=muted or volume_percent <= 0,
         chapter=current_chapter_title(playback),
+        item_id=str(getattr(playback.session, "library_item_id", "") or ""),
         **extras,
     )
 
@@ -948,7 +955,9 @@ def publish_web_player_status(
     status = web_status_for_playback(playback, volume_percent, muted)
     now = time.monotonic()
     previous = _last_web_status
-    only_position_moved = previous is not None and replace(previous, current_time=status.current_time) == status
+    only_position_moved = previous is not None and replace(
+        previous, current_time=status.current_time, sleep_remaining=status.sleep_remaining
+    ) == status
     if (
         not force
         and previous is not None
@@ -986,6 +995,19 @@ def handle_web_player_commands(
         if command.action == "set_output":
             PENDING_OUTPUT_REQUEST["value"] = command.text
             changed = True
+            continue
+
+        if command.action == "sleep_timer":
+            PENDING_SLEEP_REQUEST["value"] = command.text if command.text in ("15", "30", "chapter") else ""
+            changed = True
+            continue
+
+        if command.action == "seek" and command.value is not None:
+            if playback.session is not None:
+                offset = min(max(command.value, -WEB_SEEK_LIMIT_SECONDS), WEB_SEEK_LIMIT_SECONDS)
+                playback.seek_global(playback.current_time + offset)
+                menu.update_playback(playback.current_time, playback.is_playing)
+                changed = True
             continue
 
         if command.action == "switch_profile":
@@ -1794,6 +1816,12 @@ def run_oled_service(
                     menu_changed = True
                 if sleep_timer.prompt_active:
                     menu.update_sleep_confirmation(sleep_timer.countdown_seconds(now))
+                requested_sleep = PENDING_SLEEP_REQUEST["value"]
+                if requested_sleep is not None:
+                    PENDING_SLEEP_REQUEST["value"] = None
+                    manual_sleep_timer.set(requested_sleep, playback.session, playback.current_time)
+                    print(f"Sleep timer from the setup page: {requested_sleep or 'off'}")
+                    menu_changed = True
                 if manual_sleep_timer.tick(
                     full_loop_elapsed, playback.session, playback.current_time, playback.is_playing
                 ):
@@ -1805,6 +1833,10 @@ def run_oled_service(
                 ):
                     menu.set_sleep_timer_state(manual_sleep_timer.choice, manual_sleep_timer.label)
                     menu_changed = True
+                STATUS_EXTRAS["sleep_timer"] = manual_sleep_timer.choice
+                STATUS_EXTRAS["sleep_remaining"] = (
+                    int(manual_sleep_timer.remaining_seconds) if manual_sleep_timer.choice in ("15", "30") else 0
+                )
 
                 status = wifi_poller.status or WifiStatus(connected=False, message="Checking Wi-Fi")
                 saved_wifi = wifi_poller.saved_wifi

@@ -14,7 +14,7 @@ from abs_kids_player.setup_server import (
     SetupHandler,
     apply_bluetooth_radio,
     bluetooth_status,
-    render_settings_card,
+    render_bluetooth_card,
     save_bluetooth_setting,
 )
 
@@ -64,10 +64,11 @@ class BluetoothSettingTest(unittest.TestCase):
             self.assertEqual(bluetooth_status(), (False, "Off"))
         device.assert_not_called()
 
-    def test_settings_card_has_bluetooth_toggle(self) -> None:
-        html = render_settings_card(AppConfig(bluetooth_enabled=False))
+    def test_connections_have_bluetooth_toggle(self) -> None:
+        html = render_bluetooth_card(AppConfig(bluetooth_enabled=False), (False, "Off"))
         self.assertIn('action="/settings/bluetooth"', html)
-        self.assertIn("Enable Bluetooth", html)
+        self.assertIn('aria-pressed="false"', html)
+        self.assertIn('aria-label="Bluetooth"', html)
 
     def test_hold_does_not_open_bluetooth_menu_when_off(self) -> None:
         events: queue.SimpleQueue[InputEvent] = queue.SimpleQueue()

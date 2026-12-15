@@ -1297,7 +1297,7 @@ def run_oled_service(
                     screen_saver_visible = False
                     display_brightness_percent = update_display_brightness(
                         display,
-                        DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                        runtime_config.display_brightness_percent,
                         display_brightness_percent,
                     )
                     display.show(SOFTWARE_UPDATE_FRAME)
@@ -1364,7 +1364,7 @@ def run_oled_service(
                         menu.dismiss_sleep_confirmation()
                     display_brightness_percent = update_display_brightness(
                         display,
-                        DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                        runtime_config.display_brightness_percent,
                         display_brightness_percent,
                     )
                 if suppress_wake_input:
@@ -1530,7 +1530,7 @@ def run_oled_service(
                         menu_changed = True
                     display_brightness_percent = update_display_brightness(
                         display,
-                        DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                        runtime_config.display_brightness_percent,
                         display_brightness_percent,
                     )
                 menu.tick_section_letter(loop_elapsed)
@@ -1696,7 +1696,7 @@ def run_oled_service(
                         last_input_at = now
                         display_brightness_percent = update_display_brightness(
                             display,
-                            DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                            runtime_config.display_brightness_percent,
                             display_brightness_percent,
                         )
                 requested_output = PENDING_OUTPUT_REQUEST["value"]
@@ -1824,7 +1824,7 @@ def run_oled_service(
                     )
                     display_brightness_percent = update_display_brightness(
                         display,
-                        DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                        runtime_config.display_brightness_percent,
                         display_brightness_percent,
                     )
                     screen_saver_visible = False
@@ -1855,7 +1855,7 @@ def run_oled_service(
                             home_frame_loaded_at = now
                             display_brightness_percent = update_display_brightness(
                                 display,
-                                DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                                runtime_config.display_brightness_percent,
                                 display_brightness_percent,
                             )
                             screen_saver_visible = False
@@ -1957,7 +1957,7 @@ def run_oled_service(
                     )
                 display_brightness_percent = update_display_brightness(
                     display,
-                    DEFAULT_ACTIVE_BRIGHTNESS_PERCENT,
+                    runtime_config.display_brightness_percent,
                     display_brightness_percent,
                 )
                 screen_saver_visible = screen_saver_active

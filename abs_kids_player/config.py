@@ -91,7 +91,8 @@ class AppConfig:
     headphones_enabled: bool = False                 # a headphone socket is wired to the Pi's jack
     headphone_max_percent: int = DEFAULT_HEADPHONE_MAX_PERCENT
     screen_saver_word: str = ""
-    hide_finished: bool = False                      # finished books disappear from the menu                      # empty = device name (hostname), e.g. "Franz"
+    hide_finished: bool = False
+    display_brightness_percent: int = 100            # 20 (night) ... 100 (as delivered)                      # finished books disappear from the menu                      # empty = device name (hostname), e.g. "Franz"
 
     @property
     def is_ready(self) -> bool:
@@ -139,6 +140,7 @@ def load_config() -> AppConfig:
         headphone_max_percent=valid_headphone_max_percent(data.get("headphone_max_percent")),
         screen_saver_word=valid_screen_saver_word(data.get("screen_saver_word")),
         hide_finished=bool(data.get("hide_finished", False)),
+        display_brightness_percent=valid_display_brightness_percent(data.get("display_brightness_percent")),
     )
 
 
@@ -234,6 +236,17 @@ def default_screen_saver_word() -> str:
 
 def screen_saver_word(config: "AppConfig") -> str:
     return config.screen_saver_word or default_screen_saver_word()
+
+
+DISPLAY_BRIGHTNESS_LEVELS = (20, 40, 60, 80, 100)
+
+
+def valid_display_brightness_percent(value: object) -> int:
+    try:
+        percent = int(value)
+    except (TypeError, ValueError):
+        return 100
+    return percent if percent in DISPLAY_BRIGHTNESS_LEVELS else 100
 
 
 def valid_screen_saver_dim_percent(value: object) -> int:

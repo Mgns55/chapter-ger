@@ -460,3 +460,16 @@ class LibraryFilterSortTest(unittest.TestCase):
         from abs_kids_player.api import timestamp_seconds
         self.assertEqual(timestamp_seconds(1700000000000), 1700000000.0)
         self.assertEqual(timestamp_seconds(None), 0.0)
+
+
+class DisplayBrightnessTest(unittest.TestCase):
+    def test_setting_is_validated_and_rendered(self):
+        from abs_kids_player.config import valid_display_brightness_percent, AppConfig
+        from abs_kids_player.setup_server import render_display_brightness_options
+        self.assertEqual(AppConfig().display_brightness_percent, 100)
+        self.assertEqual(valid_display_brightness_percent("40"), 40)
+        self.assertEqual(valid_display_brightness_percent(33), 100)
+        self.assertEqual(valid_display_brightness_percent(None), 100)
+        html = render_display_brightness_options(60)
+        self.assertIn('<option value="60" selected>60%</option>', html)
+        self.assertIn("20% (night)", html)

@@ -43,6 +43,8 @@ from .config import (
     valid_display_type,
     valid_headphone_max_percent,
     valid_library_sort_mode,
+    valid_display_brightness_percent,
+    DISPLAY_BRIGHTNESS_LEVELS,
     valid_port,
     with_current_login_in_profile,
     valid_playback_speed,
@@ -1317,6 +1319,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             "/profiles/activate": self.handle_profile_activate_post,
             "/profiles/remove": self.handle_profile_remove_post,
             "/settings/library-order": self.handle_library_sort_setting_post,
+            "/settings/display-brightness": self.handle_display_brightness_setting_post,
             "/settings/playback-speed": self.handle_playback_speed_setting_post,
             "/settings/screensaver": self.handle_screen_saver_setting_post,
             "/settings/sleep": self.handle_sleep_setting_post,
@@ -1561,6 +1564,14 @@ class SetupHandler(BaseHTTPRequestHandler):
             return
         enabled = one(fields, "enabled") == "1"
         save_spoken_navigation_setting(enabled)
+        self.redirect_home()
+
+    def handle_display_brightness_setting_post(self) -> None:
+        fields = self.post_fields()
+        if fields is None:
+            return
+        percent = valid_display_brightness_percent(one(fields, "display_brightness_percent"))
+        save_config(replace(load_config(), display_brightness_percent=percent))
         self.redirect_home()
 
     def handle_library_sort_setting_post(self) -> None:
@@ -2370,6 +2381,18 @@ def render_settings_card(config: AppConfig, csrf_token: str = "") -> str:
         </div>
         <div class="settings-row">
           <div>
+            <div class="setting-name">Display brightness</div>
+          </div>
+          <form class="select-form" method="post" action="/settings/display-brightness">
+            {csrf_input}
+            <select class="settings-select" name="display_brightness_percent" aria-label="Display brightness">
+              {display_brightness_options}
+            </select>
+            <button class="small-button secondary" type="submit">Save</button>
+          </form>
+        </div>
+        <div class="settings-row">
+          <div>
             <div class="setting-name">Offline storage</div>
             <div class="setting-state">{audio_cache_summary}</div>
           </div>
@@ -2456,6 +2479,7 @@ def render_settings_card(config: AppConfig, csrf_token: str = "") -> str:
         bluetooth_aria_pressed=bluetooth_aria_pressed,
         bluetooth_button_label=bluetooth_button_label,
         library_sort_options=render_library_sort_options(config.library_sort_mode),
+        display_brightness_options=render_display_brightness_options(config.display_brightness_percent),
         playback_speed_options=render_playback_speed_options(config.playback_speed),
         screen_saver_options=render_screen_saver_options(config.screen_saver_mode),
         screen_saver_dim_options=render_screen_saver_dim_options(config.screen_saver_dim_percent),
@@ -2761,6 +2785,18 @@ def render_screen_saver_options(selected_mode: str) -> str:
             label=html.escape(label),
         )
         for value, label in options
+    )
+
+
+def render_display_brightness_options(selected_percent: int) -> str:
+    labels = {20: "20% (night)", 100: "100% (brightest)"}
+    return "\n".join(
+        '<option value="{value}"{selected}>{label}</option>'.format(
+            value=value,
+            selected=" selected" if value == selected_percent else "",
+            label=labels.get(value, f"{value}%"),
+        )
+        for value in DISPLAY_BRIGHTNESS_LEVELS
     )
 
 

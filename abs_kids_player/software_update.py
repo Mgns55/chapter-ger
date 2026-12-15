@@ -21,8 +21,9 @@ DEFAULT_INSTALL_USER = "chapter"
 DEFAULT_INSTALL_DIR = "/home/chapter/audiobookshelf-player"
 UPDATE_SERVICE_NAME = "audiobookshelf-player-update.service"
 UPDATE_STATE_FILENAME = "software-update.json"
-RELEASE_TAG_PATTERN = re.compile(r"^refs/tags/(v?)(\d+)\.(\d+)\.(\d+)$")   # "v0.3.24" or "0.3.24"
-VERSION_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+# "v0.3.24", "0.3.24" and also the short "v0.4" (= 0.4.0)
+RELEASE_TAG_PATTERN = re.compile(r"^refs/tags/(v?)(\d+)\.(\d+)(?:\.(\d+))?$")
+VERSION_PATTERN = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
 UPDATE_CHECK_TIMEOUT_SECONDS = 15
 UPDATE_INSTALL_TIMEOUT_SECONDS = 45 * 60
 STALE_UPDATE_SECONDS = 60 * 60
@@ -56,12 +57,12 @@ def version_tuple(value: str) -> tuple[int, int, int] | None:
     match = VERSION_PATTERN.fullmatch(value.strip())
     if match is None:
         return None
-    return tuple(int(part) for part in match.groups())
+    return tuple(int(part or 0) for part in match.groups())
 
 
 def latest_release_tag(output: str) -> str:
     """Highest release tag, with or without the leading "v" (a "v" tag wins a tie)."""
-    versions: list[tuple[tuple[int, int, int], bool, str]] = []
+    versions: list[tuple[tuple[int, int, int], bool, bool, str]] = []
     for line in output.splitlines():
         fields = line.split()
         if len(fields) < 2:
@@ -70,9 +71,10 @@ def latest_release_tag(output: str) -> str:
         if match is None:
             continue
         prefix, *numbers = match.groups()
-        version = tuple(int(part) for part in numbers)
-        versions.append((version, prefix == "v", fields[1].removeprefix("refs/tags/")))
-    return max(versions)[2] if versions else ""
+        version = tuple(int(part or 0) for part in numbers)
+        full = numbers[2] is not None            # "v0.4.0" wins over "v0.4"
+        versions.append((version, full, prefix == "v", fields[1].removeprefix("refs/tags/")))
+    return max(versions)[3] if versions else ""
 
 
 def check_for_update(

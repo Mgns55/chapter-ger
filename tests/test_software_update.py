@@ -38,7 +38,7 @@ class SoftwareUpdateTest(unittest.TestCase):
     def test_version_parser_only_accepts_stable_semantic_versions(self) -> None:
         self.assertEqual(version_tuple("v1.2.3"), (1, 2, 3))
         self.assertEqual(version_tuple("1.2.3"), (1, 2, 3))
-        self.assertIsNone(version_tuple("1.2"))
+        self.assertEqual(version_tuple("v0.4"), (0, 4, 0))        # short tags count as .0
         self.assertIsNone(version_tuple("v1.2.3-rc1"))
 
     def test_latest_release_tag_ignores_non_stable_tags(self) -> None:
@@ -269,3 +269,10 @@ class TagWithoutPrefixTest(unittest.TestCase):
         output = "a\trefs/tags/v0.3.21\nb\trefs/tags/0.3.24\nc\trefs/tags/0.3.23\nd\trefs/tags/nightly\n"
         self.assertEqual(latest_release_tag(output), "0.3.24")
         self.assertEqual(latest_release_tag(output + "e\trefs/tags/v0.3.24\n"), "v0.3.24")
+
+
+class ShortTagTest(unittest.TestCase):
+    def test_short_release_tag_is_found(self):
+        output = "a\trefs/tags/v0.3.30\nb\trefs/tags/v0.4\n"
+        self.assertEqual(latest_release_tag(output), "v0.4")
+        self.assertEqual(latest_release_tag(output + "c\trefs/tags/v0.4.0\n"), "v0.4.0")

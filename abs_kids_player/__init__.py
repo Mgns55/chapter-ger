@@ -1,3 +1,3 @@
 """Chapter Player for Audiobookshelf."""
 
-__version__ = "0.3.33"
+__version__ = "0.4.0"

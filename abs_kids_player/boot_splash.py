@@ -26,11 +26,31 @@ def rotate_packed_180(packed: bytes) -> bytes:
     return bytes(((value & 0x0F) << 4) | (value >> 4) for value in reversed(packed))
 
 
-CHAPTER_SPLASH_PACKED = zlib.decompress(
-    bytes.fromhex(
-        "78daed96bd4a03411080e72489241a387d0035a585904eedd2292231b54d528b90bc41e213187c0105b53620885824165682d1569b4b21164238124ca2f9b971e7768f8340ba8dbff335cbde2dfbedcdccee1e00c3300cc3300cf353b1b0c4fe1164b1c9fe3febdfb6061726f937ecd7b8e8af57b17e22da28f68265e700e00c05038050191fe372a98bb6b66a4dd2ec4762d25bd1be0144a84fc188629fcc09cf1fb445d375fde7b6b6dd1244cf4f389ebf4b7e97a6e74fab9162e81d6af3cf211e1bcb4531a9935a428c43f834666c229ae47f360eb1a7f26f20beccec639bfcb8172868f2e7f143d55f0b028819b7338198227f02a66925ae7f929e45a80e2c7cd7577d156c287f8db43980d52ac53927fc221b215a84eb9f52dd0531b4a173dfd5547b4d21ce4158a69dfc7d902171fdaa1cc4722c7c1887bf24fd59a9298cf2a7f45e157efc95bf826dd390fea1f84b327afd7efd293f252224fd5efda565fd39e3b82addfdb752f4fdf7d832b2caaff6df1615bc787963ceae5d69f6fbe78ff2e7fdfcabf307e645d351e74f4ff7af4272c84f79eea8fa93e7afbb253af2fcd5ef871deffe917ed8c5a798f4abfb871e093fdd3ff5cbc497fd2a45e95bbf11f6ff6f3fc3300cc3300cf3dbf804b3c7d4d3"
-    )
-)
+SPLASH_DIR = Path(__file__).resolve().parent / "assets" / "oled"
+
+
+def load_splash(name: str) -> bytes:
+    """Franz's start picture, already packed for the panel (made by tools/make_assets.py)."""
+    try:
+        packed = zlib.decompress((SPLASH_DIR / f"splash-{name}.bin").read_bytes())
+    except (OSError, zlib.error):
+        return bytes(256 * 64 // 2)        # dark rather than nothing at all
+    return packed if len(packed) == 256 * 64 // 2 else bytes(256 * 64 // 2)
+
+
+def is_franz_pro() -> bool:
+    import socket
+
+    name = (socket.gethostname() or "").split(".")[0].lower()
+    return name.endswith("pro") and name != "pro"
+
+
+CHAPTER_SPLASH_PACKED = load_splash("franz")
+FRANZ_PRO_SPLASH_PACKED = load_splash("franzpro")
+
+
+def splash_packed() -> bytes:
+    return FRANZ_PRO_SPLASH_PACKED if is_franz_pro() else CHAPTER_SPLASH_PACKED
 
 
 class SplashFrame:
@@ -127,8 +147,8 @@ class BootSplashDisplay:
             self.spi.xfer2(list(values[index : index + 4096]))
 
     def show(self, _frame: SplashFrame) -> None:
+        packed = splash_packed()
         if self.is_ssd1322:
-            packed = CHAPTER_SPLASH_PACKED
             if self.display_type == "ssd1322_flipped":
                 packed = rotate_packed_180(packed)
             for command, *params in ((0x15, 0x1C, 0x5B), (0x75, 0x00, 0x3F), (0x5C,)):
@@ -138,7 +158,7 @@ class BootSplashDisplay:
             self.data(packed)
             return
         self.command([0x00, 0x10, 0xB0])
-        self.data(CHAPTER_SPLASH_PACKED)
+        self.data(packed)
 
     def release_gpio(self) -> None:
         if self._gpio_handle is None:

@@ -87,6 +87,8 @@ class HomeFrame:
     is_podcast: bool = False
     series_count: int = 0          # > 0: this entry is a whole series
     is_back: bool = False          # the "Back" entry inside a series
+    cover_key: str = ""            # book id: the display shows its cover
+    cover_url: str = ""
 
     @property
     def top(self) -> str:
@@ -157,6 +159,9 @@ class PlayingFrame:
     title_scroll_px: int = 0
     muted: bool = False
     bluetooth_connected: bool = False
+    progress: float = 0.0          # 0..1 through the book
+    cover_key: str = ""
+    cover_url: str = ""
 
     @property
     def top(self) -> str:
@@ -212,6 +217,8 @@ class ResumeChoiceFrame:
     options: tuple[str, ...] = ("Continue", "Start over")
     muted: bool = False
     bluetooth_connected: bool = False
+    cover_key: str = ""
+    cover_url: str = ""
 
     @property
     def top(self) -> str:
@@ -289,6 +296,9 @@ class ProfileMenuFrame:
     muted: bool = False
     bluetooth_connected: bool = False
     title: str = "Quick menu"
+    options: tuple[str, ...] = ()      # every entry, so the display can show them side by side
+    kinds: tuple[str, ...] = ()        # "back", "output", "profile", or a sleep choice value
+    active_index: int = -1             # the entry that is in use right now
 
     @property
     def top(self) -> str:
@@ -844,12 +854,15 @@ class ApplianceMenu:
                 return TwoLineFrame("No books", "Check connection")
             entry = self.current_entry
             if entry is not None and entry.series:
+                first = self.books[entry.book_indexes[0]]
                 return HomeFrame(
                     entry.series,
-                    self.books[entry.book_indexes[0]].author,
+                    first.author,
                     section_letter=self.section_letter,
                     section_letter_fill=self.section_letter_fill,
                     series_count=len(entry.book_indexes),
+                    cover_key=first.id,
+                    cover_url=first.cover_url,
                 )
             book = self.books[self.book_index]
             return HomeFrame(
@@ -859,6 +872,8 @@ class ApplianceMenu:
                 section_letter=self.section_letter,
                 section_letter_fill=self.section_letter_fill,
                 is_podcast=book_is_podcast(book),
+                cover_key=book.id,
+                cover_url=book.cover_url,
             )
 
         if self.screen == Screen.SERIES:
@@ -870,23 +885,37 @@ class ApplianceMenu:
                 book.author,
                 series_position=book.series_position,
                 is_podcast=book_is_podcast(book),
+                cover_key=book.id,
+                cover_url=book.cover_url,
             )
 
         if self.screen == Screen.PROFILE:
             options = self.quick_options
             index = min(self.profile_index, len(options) - 1)
             kind, value, label = options[index]
+            active_index = next(
+                (i for i, (k, v, _l) in enumerate(options) if k == "profile" and v == self.active_profile), -1
+            )
             return ProfileMenuFrame(
-                label, index, len(options), active=kind == "profile" and value == self.active_profile
+                label, index, len(options), active=kind == "profile" and value == self.active_profile,
+                options=tuple(entry[2] for entry in options),
+                kinds=tuple(entry[0] for entry in options),
+                active_index=active_index,
             )
 
         if self.screen == Screen.SLEEP_TIMER:
             options = self.sleep_timer_options
             index = min(self.sleep_timer_index, len(options) - 1)
             value, label = options[index]
+            active_index = next(
+                (i for i, (v, _l) in enumerate(options) if v and v == self.sleep_timer_choice), -1
+            )
             return ProfileMenuFrame(
                 label, index, len(options), active=bool(value) and value == self.sleep_timer_choice,
                 title="Sleep timer",
+                options=tuple(entry[1] for entry in options),
+                kinds=tuple(entry[0] for entry in options),
+                active_index=active_index,
             )
 
         if self.screen == Screen.STARTUP_RESUME and self.startup_resume_state is not None:
@@ -897,7 +926,10 @@ class ApplianceMenu:
 
         if self.screen == Screen.RESUME_CHOICE:
             book = self.books[self.book_index]
-            return ResumeChoiceFrame(book.display_title, self.resume_choice_index, self.resume_options)
+            return ResumeChoiceFrame(
+                book.display_title, self.resume_choice_index, self.resume_options,
+                cover_key=book.id, cover_url=book.cover_url,
+            )
 
         if self.screen == Screen.PLAYING and self.session:
             return PlayingFrame(
@@ -906,6 +938,9 @@ class ApplianceMenu:
                 actions=self.playing_actions,
                 selected_index=self.playing_action_index,
                 title_scroll_px=self.title_scroll_position,
+                progress=self.playing_progress,
+                cover_key=self.session.library_item_id,
+                cover_url=self.session.cover_url,
             )
 
         if self.screen == Screen.CHAPTER_CONFIRM and self.session:
@@ -1167,6 +1202,12 @@ class ApplianceMenu:
         if not self.session:
             return ""
         return self.current_chapter.title
+
+    @property
+    def playing_progress(self) -> float:
+        if not self.session or self.session.duration <= 0:
+            return 0.0
+        return round(min(1.0, max(0.0, self.current_time / self.session.duration)), 3)
 
     @property
     def remaining_text(self) -> str:

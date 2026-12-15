@@ -3,7 +3,7 @@
 > **Deutsche Fassung** von [chrismtopher/chapter](https://github.com/chrismtopher/chapter) mit deutscher Oberfläche, abschaltbarem Bluetooth und Leistungsverbesserungen für den Raspberry Pi Zero. Installation:
 >
 > ```bash
-> curl -fsSL https://raw.githubusercontent.com/Mgns55/chapter-ger/v0.5.0/scripts/install-raspberry-pi.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/Mgns55/chapter-ger/v0.5.1/scripts/install-raspberry-pi.sh | bash
 > ```
 >
 > **Zusätzlich in dieser Fassung**
@@ -23,6 +23,7 @@
 > - **Hörzeit-Übersicht** für Eltern im Bereich *Hörzeit*: heute, letzte 7 Tage als Balken, meistgehörte Bücher, Hören nach 20 Uhr.
 > - **Web-App fürs Handy** (v0.5.0): Dock mit *Jetzt · Hörzeit · Optionen · Verbindung · System*; auf *Jetzt* das laufende Hörbuch mit Cover, Kapitel, Fortschritt, ±30 s, Lautstärke, Nacht-Timer, Ausgabe und Profilwahl. Einstellungen speichern sofort. Hell/Dunkel folgt dem Handy.
 >   Installieren: Setup-Seite (z. B. `http://franz.local`) im Safari öffnen → Teilen → *Zum Home-Bildschirm*. Unter Android in Chrome: Menü → *Zum Startbildschirm hinzufügen*.
+> - **Franz-Display für Erstleser** (v0.5.1): Kawaii-Franz als Maskottchen (Start, „Hörst du noch?“, Moment …, Ruhebild), Cover in Bibliothek und Wiedergabe (einmal im Hintergrund geladen, danach offline), Symbole statt Wörter (⌂ ⏮ ⏯ ⏭ ☾), Lautstärke als Treppe, Nacht-Menü und „Wer hört?“ mit allen Auswahlen auf einen Blick, Akku nur wenn er knapp wird. Schrift: Andika (für Leseanfänger). Bilder und Schriften baut `tools/make_assets.py`.
 
 [![CI](https://github.com/chrismtopher/chapter/actions/workflows/ci.yml/badge.svg)](https://github.com/chrismtopher/chapter/actions/workflows/ci.yml)
 

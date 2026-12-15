@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import i18n
 from . import web_ui
+from . import franz_mascot
 from . import __version__
 from .audio_cache import AudioCache, cache_dir as audio_cache_dir
 from .listening_log import summarize as summarize_listening
@@ -103,6 +104,7 @@ APP_ICONS = {
     "/assets/apple-touch-icon.png": "apple-touch-icon.png",
     "/apple-touch-icon.png": "apple-touch-icon.png",
 }
+SVG_ASSETS = {"/assets/franz-icon.svg": "franz-icon.svg", "/favicon.svg": "franz-icon.svg"}
 COVER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 COVER_CACHE_ITEMS = 6
 COVER_TIMEOUT_SECONDS = 6
@@ -127,14 +129,15 @@ PAGE = """<!doctype html>
   <meta name="application-name" content="{device_name}">
   <title>Franz und Franz Pro</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" type="image/png" href="/assets/chapter-logo.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/franz-icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
   <style>{styles}</style>
 </head>
 <body data-tab="overview">
   <header class="topbar">
     <div class="app-brand">
-      <img class="app-logo" src="/assets/chapter-logo.png" width="40" height="30" alt="">
+      <span class="app-logo" aria-hidden="true">{mascot}</span>
       <div class="app-name">
         <h1 class="sr-only">Franz und Franz Pro</h1>
         <strong>{device_name}</strong>
@@ -159,6 +162,7 @@ PAGE = """<!doctype html>
       <h2 class="page-title">Settings</h2>
       {settings_card}
       {podcasts_card}
+      <p class="footer-note">Franz - Made with 🤍 in Wuppertal</p>
     </section>
     <section class="tab-panel" id="panel-connections" role="tabpanel" aria-labelledby="tab-connections" data-tab-panel="connections" hidden>
       <h2 class="page-title">Connections</h2>
@@ -175,7 +179,7 @@ PAGE = """<!doctype html>
   </main>
   <div class="mini-player is-hidden" data-mini-player aria-hidden="true">
     <button class="mini-open" type="button" data-mini-open aria-label="Show now playing">
-      <span class="mini-art"><img data-mini-cover alt="" hidden></span>
+      <span class="mini-art">{mascot_small}<img data-mini-cover alt="" hidden></span>
       <span class="mini-text"><strong data-mini-title></strong><span data-mini-sub></span></span>
     </button>
     <button class="mini-play" type="button" data-mini-play aria-label="Play">{icon_play}</button>
@@ -272,6 +276,9 @@ class SetupHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/assets/chapter-logo.png":
             self.send_logo_png()
+            return
+        if path in SVG_ASSETS:
+            self.send_static(ASSET_DIR / SVG_ASSETS[path], "image/svg+xml", "public, max-age=604800")
             return
         if path in APP_ICONS:
             self.send_static(ASSET_DIR / APP_ICONS[path], "image/png", "public, max-age=604800")
@@ -769,6 +776,8 @@ class SetupHandler(BaseHTTPRequestHandler):
             ui_texts=ui_texts_json(),
             initial_status=script_json(i18n.json_value(player_status_payload(player_status))),
             device_name=html.escape(device_display_name()),
+            mascot=franz_svg("happy"),
+            mascot_small=franz_svg("play", extras=False),
             device_subtitle=html.escape(device_subtitle(config)),
             battery_pill=render_battery_pill(player_status),
             wifi_pill=render_wifi_pill(wifi),
@@ -1545,7 +1554,7 @@ def render_player_status_value(status: WebPlayerStatus, csrf_token: str = "") ->
     <article class="stage" data-now-playing data-has-session="{"1" if has else "0"}" data-playing="{"1" if status.is_playing else "0"}" aria-label="Currently Playing">
       <div class="stage-backdrop" data-cover-backdrop></div>
       <div class="cover">
-        <div class="cover-fallback"><img src="/assets/chapter-logo.png" alt=""></div>
+        <div class="cover-fallback"><span class="franz-idle">{franz_svg("sleep")}</span><span class="franz-play">{franz_svg("play")}</span></div>
         <img data-cover alt=""{f' data-src="{cover}"' if cover else ""}>
       </div>
       <p class="eyebrow" data-now-playing-chapter>{html.escape(status.chapter) if has else ""}</p>
@@ -1977,7 +1986,7 @@ def render_system_card(csrf_token: str = "", config: AppConfig | None = None) ->
         </div>
       </div>
     </div>
-    <p class="footer-note">{APP_TITLE} · {html.escape(socket.gethostname())}</p>"""
+    """
 
 
 def format_minutes_compact(seconds: float) -> str:
@@ -2083,6 +2092,11 @@ def device_display_name() -> str:
     if " " not in name and len(name) > 3 and name.lower().endswith("pro"):
         name = name[:-3] + " pro"
     return " ".join(part[:1].upper() + part[1:] for part in name.split())
+
+
+def franz_svg(mood: str, extras: bool = True) -> str:
+    """Franz, the mascot, as inline SVG (light and dark backgrounds both work)."""
+    return franz_mascot.svg(mood, extras=extras)
 
 
 def device_subtitle(config: AppConfig) -> str:

@@ -36,6 +36,13 @@ def active() -> bool:
 # ---------------------------------------------------------------------------
 
 DISPLAY = {
+    # Franz design (pictures + short words for first readers)
+    "Next chapter?": "Nächstes Kapitel?",
+    "Previous chapter?": "Voriges Kapitel?",
+    "Still listening?": "Hörst du noch zu?",
+    "Yes, I'm listening!": "Ja, ich höre!",
+    "Chapter end": "Kapitelende",
+    "Who is listening?": "Wer hört?",
     # Sleep timer on the device
     "Timer": "Nacht",
     "Sleep timer": "Schlafen nach",
@@ -53,7 +60,7 @@ DISPLAY = {
     "Start": "Start",
     "Continue": "Weiterhören",
     "Start over": "Von vorn",
-    "Loading": "Lädt",
+    "Loading": "Moment …",
     "Chapter": "Kapitel",
     "No books": "Keine Bücher",
     "Check connection": "Verbindung prüfen",
@@ -157,7 +164,7 @@ DISPLAY_PATTERNS: list[tuple[re.Pattern, Replacement]] = [
     (re.compile(r"^By (.+)$"), r"von \1"),
     (re.compile(r"^Volume (\d+)%$"), r"Lautstärke \1 %"),
     (re.compile(r"^(\d+) min$"), r"\1 Min"),
-    (re.compile(r"^Series with (\d+) titles$"), r"Serie · \1 Titel"),
+    (re.compile(r"^Series with (\d+) titles$"), r"\1 Folgen"),
     (re.compile(r"^(.+) \(active\)$"), r"\1 (aktiv)"),
 ]
 

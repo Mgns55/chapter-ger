@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from .api import AudiobookshelfClient, AudiobookshelfError, client_from_config
 from .audio_cache import AudioCache, OfflineProgressClient, shared_cache
+from .oled_art import CoverCache
 from .appliance_io import (
     AmpShutdownPin,
     InputEvent,
@@ -1151,6 +1152,17 @@ def file_signature(path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
+def prefetch_covers(display, books) -> None:
+    """Fetch the covers that are not on the SD card yet, one by one in the background."""
+    covers = getattr(display, "covers", None)
+    if covers is None:
+        return
+    try:
+        covers.prefetch((book.id, book.cover_url) for book in books)
+    except Exception as error:
+        print(f"Cover prefetch failed: {error}")
+
+
 def run_oled_service(
     display: Sh1122Display,
     refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
@@ -1187,6 +1199,12 @@ def run_oled_service(
     headphones_on = False          # always start on the speaker
     amp_shutdown: AmpShutdownPin | None = None
     service_started_at = time.monotonic()
+
+    if getattr(display, "covers", None) is None:
+        try:
+            display.covers = CoverCache()          # book covers, fetched quietly in the background
+        except Exception as error:
+            print(f"Covers unavailable: {error}")
 
     try:
         display.show(splash_frame())
@@ -1474,6 +1492,7 @@ def run_oled_service(
                     home_frame_loaded_at = now
                     if book_result.books is not None:
                         menu.set_books(book_result.books)
+                        prefetch_covers(display, book_result.books)
                         books_error_frame = (
                             None
                             if book_result.books

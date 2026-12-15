@@ -218,31 +218,22 @@ def make_playback_session() -> PlaybackSession:
 
 
 class OledServiceTest(unittest.TestCase):
-    def test_home_jump_letter_uses_its_own_larger_font_without_moving_content(self) -> None:
-        display = object.__new__(Sh1122Display)
-        display.draw = Mock()
-        display.font_home_title = object()
-        display.font_home_author = object()
-        display.font_section_letter = object()
-        display.draw_centered_text = Mock()
-        display.draw_scrolling_text = Mock()
-        display.draw_bottom_left_text = Mock()
-        display.draw_bottom_right_text = Mock()
+    def test_home_jump_letter_sits_on_the_cover_without_moving_content(self) -> None:
+        from PIL import Image, ImageDraw
 
-        with (
-            patch("abs_kids_player.appliance_io.text_width", return_value=20),
-            patch("abs_kids_player.appliance_io.fit_text", side_effect=lambda _draw, text, _font, _width: text),
-        ):
-            display.draw_home(HomeFrame("Matilda", "By Roald Dahl", section_letter="M", section_letter_fill=200))
+        def draw(frame):
+            display = object.__new__(Sh1122Display)
+            display.image = Image.new("L", (256, 64), 0)
+            display.draw = ImageDraw.Draw(display.image)
+            display.draw_home(frame)
+            return display.image
 
-        self.assertEqual(display.draw_centered_text.call_args_list[0].kwargs["y"], 12)
-        self.assertEqual(display.draw_centered_text.call_args_list[1].kwargs["y"], 34)
-        display.draw_bottom_right_text.assert_called_once_with(
-            "M",
-            display.font_section_letter,
-            fill=200,
-            margin=3,
-        )
+        plain = draw(HomeFrame("Matilda", "By Roald Dahl"))
+        jumping = draw(HomeFrame("Matilda", "By Roald Dahl", section_letter="M", section_letter_fill=200))
+
+        text_area = (72, 0, 256, 64)
+        self.assertEqual(plain.crop(text_area).tobytes(), jumping.crop(text_area).tobytes())
+        self.assertNotEqual(plain.crop((0, 0, 64, 64)).tobytes(), jumping.crop((0, 0, 64, 64)).tobytes())
 
     def test_oled_text_uses_ascii_apostrophes(self) -> None:
         self.assertEqual(oled_safe_text("Charlotte\u2019s Web"), "Charlotte's Web")

@@ -1,0 +1,210 @@
+"""Franz OLED design: pictures instead of words, covers, faces, boot splash."""
+
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+
+from abs_kids_player import appliance_io, boot_splash, franz_mascot, oled_art
+from abs_kids_player.rotary_ui import (
+    ApplianceMenu,
+    BluetoothMenuFrame,
+    ChapterConfirmFrame,
+    HomeFrame,
+    PlayingFrame,
+    ProfileMenuFrame,
+    ResumeChoiceFrame,
+    ScreenSaverFrame,
+    SleepConfirmFrame,
+    SplashFrame,
+    StartupResumeFrame,
+    TwoLineFrame,
+    VolumeFrame,
+)
+
+
+def jpeg(colour=(200, 120, 40), size=(300, 300)) -> bytes:
+    buffer = io.BytesIO()
+    image = Image.new("RGB", size, colour)
+    ImageDraw.Draw(image).ellipse((60, 60, 240, 240), fill=(250, 230, 120))
+    image.save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def display(covers=None, battery=None):
+    shown = object.__new__(appliance_io.Sh1122Display)
+    shown.image = Image.new("L", (256, 64), 0)
+    shown.draw = ImageDraw.Draw(shown.image)
+    shown.flush = lambda: None
+    shown.battery = battery
+    shown.covers = covers
+    shown.font_screen_saver = None
+    shown.font_top = None
+    return shown
+
+
+def lit(image, box, threshold: int = 40) -> int:
+    return sum(1 for value in image.crop(box).tobytes() if value > threshold)
+
+
+class CoverCacheTest(unittest.TestCase):
+    def test_cover_becomes_sixteen_grey_levels_and_is_kept_on_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fetched = []
+            cache = oled_art.CoverCache(Path(directory), fetch=lambda url: fetched.append(url) or jpeg(),
+                                        start_thread=False)
+            self.assertIsNone(cache.get("li_1", "https://abs.example/api/items/li_1/cover?token=t"))
+            self.assertTrue(cache.work_once())
+            picture = cache.get("li_1", "")
+            self.assertEqual(picture.size, (60, 60))
+            self.assertTrue(set(picture.tobytes()) <= {level * 17 for level in range(16)})
+            self.assertEqual(cache.generation, 1)
+            self.assertIn("width=128", fetched[0])
+            self.assertIn("token=t", fetched[0])
+            again = oled_art.CoverCache(Path(directory), fetch=lambda url: self.fail("fetched twice"),
+                                        start_thread=False)
+            self.assertIsNotNone(again.get("li_1", "https://abs.example/api/items/li_1/cover"))
+
+    def test_failed_cover_is_not_asked_for_again_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            calls = []
+
+            def broken(url):
+                calls.append(url)
+                raise OSError("offline")
+
+            cache = oled_art.CoverCache(Path(directory), fetch=broken, start_thread=False)
+            cache.get("li_1", "https://x/cover.jpg")
+            cache.work_once()
+            cache.get("li_1", "https://x/cover.jpg")
+            self.assertFalse(cache.work_once())
+            self.assertEqual(len(calls), 1)
+
+    def test_prefetch_skips_covers_already_on_the_card(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            Image.new("L", (60, 60)).save(Path(directory) / "li_1.png")
+            cache = oled_art.CoverCache(Path(directory), fetch=lambda url: jpeg(), start_thread=False)
+            cache.prefetch([("li_1", "https://x/1"), ("li_2", "https://x/2"), ("", "https://x/3")])
+            self.assertTrue(cache.work_once())
+            self.assertFalse(cache.work_once())
+
+    def test_only_audiobookshelf_covers_are_asked_small(self) -> None:
+        self.assertEqual(oled_art.sized_cover_url("https://pod.example/art.jpg"), "https://pod.example/art.jpg")
+        url = oled_art.sized_cover_url("https://abs/api/items/a/cover?token=x&width=900")
+        self.assertIn("width=128", url)
+        self.assertNotIn("width=900", url)
+
+    def test_odd_book_ids_make_safe_file_names(self) -> None:
+        self.assertEqual(oled_art.CoverCache.file_name("../../etc/x"), ".._.._etc_x.png")
+
+
+class ScreensTest(unittest.TestCase):
+    def test_every_screen_draws_without_error(self) -> None:
+        frames = [
+            SplashFrame("chapter"),
+            HomeFrame("Das Sams – Eine Woche voller Samstage", "Paul Maar", series_position="3"),
+            HomeFrame("Die drei ??? Kids", "Ulf Blanck", series_count=24),
+            HomeFrame("Back", "", is_back=True, series_position="Die drei ??? Kids"),
+            HomeFrame("Mikado", "NDR", is_podcast=True, section_letter="M", section_letter_fill=200),
+            PlayingFrame("Kapitel 4: Die Spur im Sand", "-44:25", ("Home", "Prev", "Pause", "Next", "Timer"), 2, progress=.3),
+            PlayingFrame("Kapitel 4", "-1:00", ("Home", "Prev", "Play", "Next", "21 min"), 4, progress=1.0),
+            PlayingFrame("Kapitel 4", "-1:00", ("Home", "Prev", "Play", "Next", "Ch. end"), 0),
+            VolumeFrame(0), VolumeFrame(55), VolumeFrame(100, muted=True),
+            ResumeChoiceFrame("Das Sams", 1, ("Home", "Continue", "Start over")),
+            StartupResumeFrame("Das Sams", 0),
+            ChapterConfirmFrame("next", 0), ChapterConfirmFrame("previous", 1),
+            SleepConfirmFrame(30), SleepConfirmFrame(0),
+            ProfileMenuFrame("30 min", 2, 5, title="Sleep timer", options=("Back", "15 min", "30 min", "End of chapter", "Timer off"),
+                             kinds=("back", "15", "30", "chapter", "off"), active_index=2),
+            ProfileMenuFrame("Janne", 2, 3, options=("Back", "Mika", "Janne"), kinds=("back", "profile", "profile")),
+            ProfileMenuFrame("Janne", 0, 1),
+            BluetoothMenuFrame(True, 2),
+            TwoLineFrame("Battery low", "Please charge"), TwoLineFrame("Loading", ""),
+            TwoLineFrame("Headphones", "Speaker off"), TwoLineFrame("Setup address", "http://10.42.0.1"),
+            ScreenSaverFrame(0, mode="clock", clock_text="19:42"),
+        ]
+        for frame in frames:
+            with self.subTest(frame=type(frame).__name__):
+                shown = display(battery=(12, False))
+                shown.show(frame)
+                self.assertGreater(lit(shown.image, (0, 0, 256, 64), threshold=0), 30)
+
+    def test_playing_shows_symbols_not_words(self) -> None:
+        shown = display()
+        frame = PlayingFrame("Kapitel 4", "-44:25", ("Home", "Prev", "Pause", "Next", "Timer"), 2, progress=.5)
+        with patch.object(appliance_io, "oled_safe_text", side_effect=lambda text: text) as text:
+            shown.show(frame)
+        drawn = {call.args[0] for call in text.call_args_list}
+        self.assertFalse({"Home", "Prev", "Next", "Pause"} & drawn)
+        # the chosen button is a light pill in the lower right part
+        self.assertGreater(lit(shown.image, (72 + 2 * 36, 35, 72 + 3 * 36, 62)), 300)
+
+    def test_cover_appears_once_it_is_fetched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cache = oled_art.CoverCache(Path(directory), fetch=lambda url: jpeg(), start_thread=False)
+            shown = display(covers=cache)
+            frame = HomeFrame("Das Sams", "Paul Maar", cover_key="b1", cover_url="https://x/1.jpg")
+            shown.show(frame)
+            before = shown.image.crop((2, 2, 62, 62)).tobytes()
+            cache.work_once()
+            shown.show(frame)                     # same frame, but a new cover: drawn again
+            self.assertNotEqual(before, shown.image.crop((2, 2, 62, 62)).tobytes())
+
+    def test_battery_shows_only_when_low_or_charging(self) -> None:
+        corner = (180, 0, 256, 20)
+        full = display(battery=(80, False))
+        full.show(TwoLineFrame("Setup address", "x"))
+        low = display(battery=(15, False))
+        low.show(TwoLineFrame("Setup address", "x"))
+        self.assertEqual(lit(full.image, corner), 0)
+        self.assertGreater(lit(low.image, corner), 10)
+
+    def test_sleep_menu_marks_the_running_timer(self) -> None:
+        menu = ApplianceMenu([])
+        menu.set_sleep_timer_state("30", "21 min")
+        menu.open_sleep_timer_menu()
+        frame = menu.render()
+        self.assertEqual(frame.options[frame.active_index], "30 min")
+        self.assertEqual(frame.kinds[0], "back")
+
+    def test_timer_button_text(self) -> None:
+        self.assertEqual(appliance_io.timer_label("Timer"), "")
+        self.assertEqual(appliance_io.timer_label("21 min"), "21")
+
+
+class MascotTest(unittest.TestCase):
+    def test_every_mood_has_an_oled_picture(self) -> None:
+        for mood in franz_mascot.MOODS:
+            with self.subTest(mood=mood):
+                picture = Image.open(oled_art.FACE_DIR / f"franz-{mood}.png")
+                self.assertEqual(picture.height, oled_art.FACE_HEIGHT)
+                self.assertIn("<svg", franz_mascot.svg(mood))
+
+    def test_ears_sit_on_the_right_like_on_the_player(self) -> None:
+        svg = franz_mascot.svg("happy")
+        self.assertIn('<rect x="66" y="8"', svg)
+        self.assertIn('<rect x="90" y="8"', svg)
+
+    def test_fonts_ship_with_their_licences(self) -> None:
+        for name in ("Andika-Bold.ttf", "Andika-Regular.ttf", "JetBrainsMono-SemiBold.ttf", "Bricolage-Wordmark.ttf",
+                     "OFL-andika.txt", "OFL-jetbrainsmono.txt", "OFL-bricolagegrotesque.txt"):
+            self.assertTrue((oled_art.FONT_DIR / name).is_file(), name)
+
+
+class BootSplashTest(unittest.TestCase):
+    def test_pro_gets_its_badge(self) -> None:
+        with patch("socket.gethostname", return_value="franzpro"):
+            self.assertEqual(boot_splash.splash_packed(), boot_splash.FRANZ_PRO_SPLASH_PACKED)
+        with patch("socket.gethostname", return_value="franz"):
+            self.assertEqual(boot_splash.splash_packed(), boot_splash.CHAPTER_SPLASH_PACKED)
+        self.assertNotEqual(boot_splash.CHAPTER_SPLASH_PACKED, boot_splash.FRANZ_PRO_SPLASH_PACKED)
+        self.assertTrue(any(boot_splash.CHAPTER_SPLASH_PACKED))
+
+
+if __name__ == "__main__":
+    unittest.main()

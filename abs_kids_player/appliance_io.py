@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from . import i18n
+from . import oled_art as art
 from .ssd1322_sequence import SSD1322_INIT_SEQUENCE
 from .rotary_ui import (
     BluetoothDevicesFrame,
@@ -164,10 +165,13 @@ class Sh1122Display:
         self.data(packed)
         self._last_packed = packed
 
+    covers = None                 # oled_art.CoverCache, set by the service
+
     def show(self, frame: DisplayFrame) -> None:
         # The service asks for a new frame about seven times a second. Most of
         # the time nothing changed: skip drawing, packing and the SPI transfer.
-        state = (frame, self.battery)
+        covers = getattr(self, "covers", None)
+        state = (frame, self.battery, covers.generation if covers is not None else 0)
         try:
             unchanged = state == getattr(self, "_last_frame", None)
         except Exception:
@@ -176,43 +180,41 @@ class Sh1122Display:
             return
         self._last_frame = state
         self.draw.rectangle((0, 0, self.width, self.height), fill=0)
+        cover_screen = False
         if isinstance(frame, SplashFrame):
             self.draw_splash(frame)
         elif isinstance(frame, ScreenSaverFrame):
             self.draw_screen_saver(frame)
         elif isinstance(frame, HomeFrame):
             self.draw_home(frame)
+            cover_screen = True
         elif isinstance(frame, VolumeFrame):
             self.draw_volume(frame)
         elif isinstance(frame, PlayingFrame):
             self.draw_playing(frame)
+            cover_screen = True
         elif isinstance(frame, ChapterConfirmFrame):
             self.draw_chapter_confirm(frame)
         elif isinstance(frame, SleepConfirmFrame):
             self.draw_sleep_confirm(frame)
         elif isinstance(frame, ResumeChoiceFrame):
             self.draw_resume_choice(frame)
+            cover_screen = True
         elif isinstance(frame, StartupResumeFrame):
             self.draw_startup_resume(frame)
         elif isinstance(frame, BluetoothMenuFrame):
             self.draw_bluetooth_menu(frame)
-        elif isinstance(frame, BluetoothDevicesFrame):
-            self.draw_bluetooth_devices(frame)
         elif isinstance(frame, ProfileMenuFrame):
+            self.draw_choice_menu(frame)
+        elif isinstance(frame, BluetoothDevicesFrame):
             self.draw_bluetooth_devices(frame)
         elif isinstance(frame, WifiSetupFrame):
             self.draw_wifi_setup(frame)
         else:
             self.draw_two_line(frame)
-        muted = not isinstance(frame, VolumeFrame) and getattr(frame, "muted", False)
-        bluetooth_connected = getattr(frame, "bluetooth_connected", False)
-        if muted:
-            self.draw_muted_icon(x=2)
-        if bluetooth_connected:
-            self.draw_bluetooth_icon(x=24 if muted else 2)
-        if self.battery is not None and not isinstance(frame, (ScreenSaverFrame, SplashFrame)):
-            self.draw_battery(x=2 + 22 * (int(muted) + int(bluetooth_connected)), percent=self.battery[0],
-                              charging=self.battery[1])
+        battery_message = isinstance(frame, TwoLineFrame) and TWO_LINE_MOODS.get(frame.top) == "battery"
+        if not isinstance(frame, (ScreenSaverFrame, SplashFrame, VolumeFrame)) and not battery_message:
+            self.draw_badges(frame, on_cover=cover_screen)
         if isinstance(frame, ScreenSaverFrame):
             self.apply_grayscale_brightness(frame.brightness_percent)
         self.flush()
@@ -221,190 +223,376 @@ class Sh1122Display:
         lookup = [scale_grayscale_value(value, percent) for value in range(256)]
         self.image.paste(self.image.point(lookup))
 
-    def draw_two_line(self, frame: TwoLineFrame) -> None:
-        top_font = self.font_top
-        if text_width(self.draw, frame.top, top_font) > self.width:
-            top_font = self.font_bottom
-        top = fit_text(self.draw, frame.top, top_font, self.width)
-        bottom = fit_text(self.draw, frame.bottom, self.font_bottom, self.width)
-        self.draw_centered_text(top, top_font, y=11, fill=255)
-        self.draw_centered_text(bottom, self.font_bottom, y=40, fill=180)
+    # ---------------------------------------------------------------- helpers
+    def paste(self, picture, x: float, y: float) -> None:
+        self.image.paste(picture, (int(round(x)), int(round(y))))
 
+    def text(self, x: float, y: float, text: str, used_font, fill: int = art.PRIMARY, anchor: str = "la") -> None:
+        self.draw.text((x, y), oled_safe_text(text), font=used_font, fill=fill, anchor=anchor)
+
+    def fitted(self, text: str, used_font, width: int) -> str:
+        return art.fit(oled_safe_text(text), used_font, width)
+
+    def cover(self, key: str, url: str, title: str, x: int = 2, y: int = 2) -> None:
+        covers = getattr(self, "covers", None)
+        picture = covers.get(key, url) if covers is not None and key else None
+        if picture is not None:
+            self.paste(picture, x, y)
+            return
+        # no cover (yet): a framed tile with the first letter
+        self.paste(art.shape(art.COVER_SIZE, art.COVER_SIZE, 8, fill=0, outline=art.TRACK + 30, line=1.2), x, y)
+        letter = oled_safe_text(title).strip()[:1].upper() or "?"
+        self.text(x + art.COVER_SIZE / 2, y + art.COVER_SIZE / 2 + 1, letter, art.font("bold", 30), art.SECONDARY, "mm")
+
+    def scrolling_line(self, text: str, used_font, x0: int, x1: int, y: int, offset: int,
+                       fill: int = art.PRIMARY) -> None:
+        """One line between x0 and x1; too long lines glide slowly to the left and start again."""
+        text = oled_safe_text(text)
+        width = art.text_width(text, used_font)
+        if width <= x1 - x0:
+            self.draw.text((x0, y), text, font=used_font, fill=fill)
+            return
+        from PIL import Image, ImageDraw
+
+        strip = Image.new("L", (x1 - x0, self.height - y), 0)
+        draw = ImageDraw.Draw(strip)
+        gap, pause = 40, 48
+        cycle = offset % (width + gap + pause)
+        shift = 0 if cycle < pause else cycle - pause
+        position = -shift
+        while position < strip.width:
+            draw.text((position, 0), text, font=used_font, fill=fill)
+            position += width + gap
+        self.image.paste(strip, (x0, y))
+
+    def choice_strip(self, items: list[dict], selected: int, x0: int, x1: int, y: int, height: int,
+                     active: int = -1, compact: bool = False) -> None:
+        """Buttons side by side; the chosen one is a light pill. Too many: the row slides along."""
+        label_font = art.font("bold", 13 if compact or height < 26 else 14)
+        icon_size = 16 if height >= 24 else 14
+        gap = 3 if compact else 4
+        padding = 9 if compact else 12
+        widths = []
+        for index, item in enumerate(items):
+            label = oled_safe_text(item.get("label", ""))
+            show_label = bool(label) and (item.get("always_label", True) or index == selected)
+            width = padding + (art.text_width(label, label_font) if show_label else 0)
+            if item.get("icon") or item.get("initial"):
+                width += icon_size + (4 if show_label else 0)
+            widths.append((max(width, height + (2 if compact else 4)), show_label, label))
+        total = sum(w for w, _s, _l in widths) + gap * (len(widths) - 1)
+        x = x0
+        if total > x1 - x0:          # slide so the chosen button is in view
+            before = sum(w for w, _s, _l in widths[:selected]) + gap * selected
+            x = x0 - max(0, min(before - (x1 - x0 - widths[selected][0]) // 2, total - (x1 - x0)))
+        from PIL import Image
+
+        row = Image.new("L", (self.width, height + 1), 0)
+        for index, (item, (width, show_label, label)) in enumerate(zip(items, widths)):
+            chosen = index == selected
+            background = art.PRIMARY if chosen else 0
+            colour = 0 if chosen else art.PRIMARY
+            if chosen:
+                row.paste(art.shape(width, height, height / 2, fill=art.PRIMARY), (int(x), 0))
+            else:
+                outline = art.PRIMARY if index == active else art.TRACK + 40
+                row.paste(art.shape(width, height, height / 2, fill=0, outline=outline,
+                                    line=1.6 if index == active else 1.0), (int(x), 0))
+            cursor = x + padding / 2 + (0 if show_label or not (item.get("icon") or item.get("initial"))
+                                        else (width - padding - icon_size) / 2)
+            if item.get("icon"):
+                row.paste(art.icon(item["icon"], icon_size, colour, background), (int(cursor), (height - icon_size) // 2))
+                cursor += icon_size + 4
+            elif item.get("initial"):
+                ring = art.shape(icon_size, icon_size, icon_size / 2, fill=colour)
+                row.paste(ring, (int(cursor), (height - icon_size) // 2))
+                from PIL import ImageDraw as _Draw
+
+                _Draw.Draw(row).text((cursor + icon_size / 2, height / 2 + 1), item["initial"][:1].upper(),
+                                     font=art.font("bold", 11), fill=background, anchor="mm")
+                cursor += icon_size + 4
+            if show_label:
+                if not (item.get("icon") or item.get("initial")):
+                    cursor = x + (width - art.text_width(label, label_font)) / 2
+                from PIL import ImageDraw as _Draw
+
+                _Draw.Draw(row).text((cursor, height / 2 + 1), label, font=label_font, fill=colour, anchor="lm")
+            x += width + gap
+        clipped = row.crop((x0, 0, x1, height + 1))
+        self.image.paste(clipped, (x0, y))
+
+    def draw_badges(self, frame, on_cover: bool) -> None:
+        """Muted, Bluetooth and - only when it matters - the battery, as small symbols."""
+        badges = []
+        if getattr(frame, "muted", False):
+            badges.append(art.icon("speaker", 12, art.PRIMARY, 0, waves=0, muted=True))
+        if getattr(frame, "bluetooth_connected", False):
+            badges.append(art.icon("bluetooth", 12, art.PRIMARY, 0))
+        if self.battery is not None:
+            level, charging = self.battery
+            if level <= 20 or charging:
+                badges.append(art.icon("battery", 18, art.PRIMARY if level > 10 else art.SECONDARY, 0,
+                                       level=level, charging=charging))
+        if not badges:
+            return
+        width = sum(badge.width for badge in badges) + 3 * (len(badges) - 1) + 6
+        if on_cover:
+            x, y = 3, 64 - 3 - 18
+        else:
+            x, y = self.width - width - 1, 1
+        self.paste(art.shape(width, 18, 6, fill=0), x, y)
+        cursor = x + 3
+        for badge in badges:
+            self.paste(badge, cursor, y + (18 - badge.height) // 2)
+            cursor += badge.width + 3
+
+    # ---------------------------------------------------------------- screens
     def draw_splash(self, frame: SplashFrame) -> None:
-        text = fit_text(self.draw, frame.text, self.font_splash, self.width)
-        left, top, right, bottom = self.draw.textbbox((0, 0), text, font=self.font_splash)
-        x = max(0, (self.width - (right - left)) // 2)
-        y = max(0, (self.height - (bottom - top)) // 2 - top)
-        self.draw.text((x, y), text, font=self.font_splash, fill=255)
+        if frame.text.strip().lower() not in ("chapter", "franz"):
+            self.text(self.width / 2, self.height / 2, frame.text, art.font("bold", 24), art.PRIMARY, "mm")
+            return
+        badge = art.product_badge()
+        wordmark = art.font("wordmark", 40)
+        word_width = art.text_width("franz", wordmark)
+        badge_width = 38 if badge else 0
+        franz = art.face("happy")
+        total = franz.width + 8 + word_width + (6 + badge_width if badge else 0)
+        x = (self.width - total) // 2
+        self.paste(franz, x, 1)
+        x += franz.width + 8
+        self.draw.text((x, 33), "franz", font=wordmark, fill=art.PRIMARY, anchor="lm")
+        if badge:
+            x += word_width + 6
+            self.paste(art.shape(badge_width, 18, 9, fill=art.PRIMARY), x, 24)
+            self.draw.text((x + badge_width / 2, 33.5), badge, font=art.font("bold", 12), fill=0, anchor="mm")
 
     def draw_home(self, frame: HomeFrame) -> None:
-        if frame.is_podcast:
-            self.draw_right_aligned_text("PODCAST", self.font_bottom, y=0, right=self.width - 2, fill=140)
-        title_y = 12
-        lines = self.two_lines(frame.title, self.font_two_line) if self.large_layout else None
-        if lines is not None:
-            self.draw_centered_text(lines[0], self.font_two_line, y=12, fill=255)
-            self.draw_centered_text(lines[1], self.font_two_line, y=28, fill=255)
-            author = fit_text(self.draw, frame.bottom, self.font_bottom, self.width - 60)
-            self.draw_centered_text(author, self.font_bottom, y=48, fill=180)
-        elif text_width(self.draw, frame.title, self.font_home_title) > self.width:
-            self.draw_scrolling_text(
-                frame.title,
-                self.font_home_title,
-                y=title_y,
-                fill=255,
-                offset=frame.title_scroll_px,
-            )
+        x = 74
+        if frame.is_back:
+            self.paste(art.shape(art.COVER_SIZE, art.COVER_SIZE, 8, fill=0, outline=art.SECONDARY, line=1.2), 2, 2)
+            self.paste(art.icon("back", 30), 2 + 15, 2 + 15)
+            self.text(x, 12, "Back", art.font("bold", 16))
+            if frame.series_position:
+                self.text(x, 36, self.fitted(frame.series_position, art.font("regular", 13), 176),
+                          art.font("regular", 13), art.SECONDARY)
+            return
+        if frame.series_count:
+            self.paste(art.shape(62, 62, 8, fill=0, outline=art.TRACK + 10, line=1), 7, 0)
+            self.paste(art.shape(62, 62, 8, fill=0, outline=art.SECONDARY, line=1), 4, 1)
+        self.cover(frame.cover_key, frame.cover_url, frame.title)
+        title_font = art.font("bold", 15)
+        first, second = art.wrap_two(oled_safe_text(frame.title), title_font, self.width - x - 3)
+        if second:
+            self.draw.text((x, 1), first, font=title_font, fill=art.PRIMARY)
+            self.draw.text((x, 19), second, font=title_font, fill=art.PRIMARY)
+            sub_y = 42
         else:
-            title = fit_text(self.draw, frame.title, self.font_home_title, self.width)
-            self.draw_centered_text(title, self.font_home_title, y=title_y, fill=255)
-        if lines is None:
-            author = fit_text(self.draw, frame.bottom, self.font_home_author, self.width)
-            self.draw_centered_text(author, self.font_home_author, y=34, fill=180)
-        if frame.series_position:
-            self.draw_bottom_left_text(frame.series_position, self.font_bottom, fill=140, margin=3)
+            self.draw.text((x, 12), first, font=title_font, fill=art.PRIMARY)
+            sub_y = 34
+        corner = frame.series_position or ("Podcast" if frame.is_podcast else "")
+        corner_width = art.text_width(oled_safe_text(corner), art.font("mono", 11)) + 6 if corner else 0
+        sub_font = art.font("regular", 13)
+        sub = frame.bottom
+        if sub:
+            self.text(x, sub_y, self.fitted(sub, sub_font, self.width - x - 3 - corner_width), sub_font, art.SECONDARY)
+        if corner:
+            corner_font = art.font("mono", 11) if frame.series_position else art.font("bold", 11)
+            self.text(self.width - 3, 61, corner, corner_font, art.SECONDARY, "rs")
         if frame.section_letter and frame.section_letter_fill > 0:
-            self.draw_bottom_right_text(
-                frame.section_letter,
-                self.font_section_letter,
-                fill=max(0, min(255, frame.section_letter_fill)),
-                margin=3,
-            )
+            # fast scrolling: the first letter, big, on the cover
+            self.paste(art.shape(38, 38, 10, fill=0), 2 + 11, 2 + 11)
+            self.draw.text((2 + 30, 2 + 31), frame.section_letter, font=art.font("bold", 30),
+                           fill=max(0, min(255, frame.section_letter_fill)), anchor="mm")
 
     def draw_volume(self, frame: VolumeFrame) -> None:
-        label = fit_text(self.draw, frame.top, self.font_top, self.width)
-        self.draw_centered_text(label, self.font_top, y=9, fill=255)
-        bar_width = round(self.width * 0.8)
-        bar_height = 14
-        bar_x = (self.width - bar_width) // 2
-        bar_y = 42
-        radius = bar_height // 2
-        effective_percent = 0 if frame.is_muted else frame.percent
-        fill_width = round((effective_percent / 100) * (bar_width - 2))
-        self.draw.rounded_rectangle(
-            (bar_x, bar_y, bar_x + bar_width - 1, bar_y + bar_height - 1),
-            radius=radius,
-            outline=180,
-        )
-        if fill_width > 0:
-            self.draw.rounded_rectangle(
-                (bar_x + 1, bar_y + 1, bar_x + fill_width, bar_y + bar_height - 2),
-                radius=max(1, radius - 1),
-                fill=255,
-            )
+        muted = frame.is_muted
+        waves = 0 if muted else (1 if frame.percent < 40 else 2)
+        self.paste(art.icon("speaker", 40, art.PRIMARY, 0, waves=waves, muted=muted), 8, 12)
+        count, x0, x1, gap = 12, 60, 248, 3
+        segment = (x1 - x0 - gap * (count - 1)) / count
+        lit = 0 if muted else math.ceil(frame.percent / 100 * count)
+        for index in range(count):
+            height = int(10 + index * 3.2)
+            fill = art.PRIMARY if index < lit else art.TRACK
+            self.paste(art.shape(int(segment), height, 2, fill=fill), x0 + index * (segment + gap), 52 - height)
+
+    PLAY_ICONS = {"Home": "home", "Prev": "prev", "Play": "play", "Pause": "pause", "Next": "next"}
 
     def draw_playing(self, frame: PlayingFrame) -> None:
-        remaining = fit_text(self.draw, frame.remaining_text, self.font_bottom, self.width // 2)
-        self.draw_right_aligned_text(remaining, self.font_bottom, y=0, right=self.width - 2, fill=180)
+        self.cover(frame.cover_key, frame.cover_url, frame.chapter_text)
+        x0, x1 = 72, 252
+        time_font = art.font("mono", 11)
+        remaining = oled_safe_text(frame.remaining_text)
+        time_width = art.text_width(remaining, time_font)
+        self.draw.text((253, 2), remaining, font=time_font, fill=art.SECONDARY, anchor="ra")
+        self.scrolling_line(frame.chapter_text, art.font("bold", 14), x0, x1 - time_width - 6, 0, frame.title_scroll_px)
+        track = x1 - x0
+        self.paste(art.shape(track, 4, 2, fill=art.TRACK), x0, 25)
+        done = int(round(track * max(0.0, min(1.0, frame.progress))))
+        if done >= 4:
+            self.paste(art.shape(done, 4, 2, fill=art.PRIMARY), x0, 25)
+        count = max(1, len(frame.actions))
+        gap = 3
+        button = (track - gap * (count - 1)) // count
+        y, height = 35, 27
+        for index, action in enumerate(frame.actions):
+            bx = x0 + index * (button + gap)
+            chosen = index == frame.selected_index
+            colour, background = (0, art.PRIMARY) if chosen else (art.PRIMARY, 0)
+            if chosen:
+                self.paste(art.shape(button, height, 9, fill=art.PRIMARY), bx, y)
+            name = self.PLAY_ICONS.get(action)
+            if name is not None:
+                self.paste(art.icon(name, 18, colour, background), bx + (button - 18) // 2, y + (height - 18) // 2)
+                continue
+            timer = timer_label(action)            # the night timer button
+            if timer:
+                if not chosen:
+                    self.paste(art.shape(button, height, 9, fill=0, outline=art.SECONDARY, line=1.2), bx, y)
+                self.paste(art.icon("moon", 15, colour, background), bx + 3, y + (height - 15) // 2)
+                self.draw.text((bx + button - 3, y + height / 2 + 1), timer, font=art.font("mono", 10),
+                               fill=colour, anchor="rm")
+            else:
+                self.paste(art.icon("moon", 18, colour, background), bx + (button - 18) // 2, y + (height - 18) // 2)
 
-        title_y = 18
-        chapter = frame.chapter_text
-        lines = self.two_lines(chapter, self.font_two_line_small) if self.large_layout else None
-        if lines is not None:
-            self.draw_centered_text(lines[0], self.font_two_line_small, y=11, fill=255)
-            self.draw_centered_text(lines[1], self.font_two_line_small, y=24, fill=255)
-        elif text_width(self.draw, chapter, self.font_top) > self.width:
-            self.draw_scrolling_text(
-                chapter,
-                self.font_top,
-                y=title_y,
-                fill=255,
-                offset=frame.title_scroll_px,
-            )
-        else:
-            label = fit_text(self.draw, chapter, self.font_top, self.width)
-            self.draw_centered_text(label, self.font_top, y=title_y, fill=255)
-        self.draw_option_row(frame.actions, frame.selected_index, y=40)
+    RESUME_ICONS = {"Home": "home", "Continue": "play", "Start": "play", "Start over": "restart"}
+
+    def resume_items(self, options) -> list[dict]:
+        return [{"icon": self.RESUME_ICONS.get(option, ""), "label": option, "always_label": False}
+                for option in options]
 
     def draw_resume_choice(self, frame: ResumeChoiceFrame) -> None:
-        title = fit_text(self.draw, frame.top, self.font_top, self.width)
-        self.draw_centered_text(title, self.font_top, y=9, fill=255)
-        self.draw_option_row(frame.options, frame.selected_index, y=40)
+        self.cover(frame.cover_key, frame.cover_url, frame.title)
+        title_font = art.font("bold", 14)
+        first, second = art.wrap_two(oled_safe_text(frame.title), title_font, 180)
+        self.draw.text((72, -1 if second else 7), first, font=title_font, fill=art.PRIMARY)
+        if second:
+            self.draw.text((72, 15), second, font=title_font, fill=art.PRIMARY)
+        self.choice_strip(self.resume_items(frame.options), frame.selected_index, 70, 255, 37, 26, compact=True)
 
     def draw_startup_resume(self, frame: StartupResumeFrame) -> None:
-        prompt = fit_text(self.draw, "You were listening to", self.font_bottom, self.width)
-        title = fit_text(self.draw, frame.title, self.font_top, self.width)
-        self.draw_centered_text(prompt, self.font_bottom, y=4, fill=180)
-        self.draw_centered_text(title, self.font_top, y=20, fill=255)
-        self.draw_option_row(frame.options, frame.selected_index, y=43)
+        self.paste(art.face("awake"), 2, 1)
+        self.text(72, 0, "You were listening to", art.font("regular", 12), art.SECONDARY)
+        self.text(72, 15, self.fitted(frame.title, art.font("bold", 15), 180), art.font("bold", 15))
+        self.choice_strip(self.resume_items(frame.options), frame.selected_index, 70, 255, 37, 26, compact=True)
 
     def draw_chapter_confirm(self, frame: ChapterConfirmFrame) -> None:
-        first = fit_text(self.draw, "Are you sure you want to", self.font_bottom, self.width)
-        second = fit_text(self.draw, f"listen to the {frame.direction} chapter?", self.font_bottom, self.width)
-        self.draw_centered_text(first, self.font_bottom, y=7, fill=255)
-        self.draw_centered_text(second, self.font_bottom, y=23, fill=255)
-        self.draw_option_row(frame.options, frame.selected_index, y=43)
+        forward = frame.direction != "previous"
+        self.paste(art.icon("next" if forward else "prev", 46), 10, 9)
+        question = "Next chapter?" if forward else "Previous chapter?"
+        self.text(66, 2, self.fitted(question, art.font("bold", 15), 186), art.font("bold", 15))
+        items = [{"icon": "check" if option == "Yes" else "cross", "label": option} for option in frame.options]
+        self.choice_strip(items, frame.selected_index, 66, 252, 32, 28)
 
     def draw_sleep_confirm(self, frame: SleepConfirmFrame) -> None:
-        prompt = fit_text(self.draw, frame.top, self.font_bottom, self.width)
-        self.draw_centered_text(prompt, self.font_bottom, y=12, fill=255)
-        self.draw_option_row(frame.options, frame.selected_index, y=39)
+        self.paste(art.face("drowsy"), 2, 1)
+        self.text(72, 1, self.fitted("Still listening?", art.font("bold", 15), 180), art.font("bold", 15))
+        self.paste(art.shape(180, 3, 1.5, fill=art.TRACK), 72, 27)
+        left = max(0.0, min(1.0, frame.countdown_seconds / SLEEP_CONFIRM_TOTAL_SECONDS))
+        if left > 0.03:
+            self.paste(art.shape(max(3, int(180 * left)), 3, 1.5, fill=art.SECONDARY), 72, 27)
+        self.paste(art.shape(180, 26, 13, fill=art.PRIMARY), 72, 36)
+        label_font = art.font("bold", 14)
+        label = self.fitted("Yes, I'm listening!", label_font, 140)
+        width = 18 + 6 + art.text_width(label, label_font)
+        x = 72 + (180 - width) / 2
+        self.paste(art.icon("check", 18, 0, art.PRIMARY), x, 40)
+        self.draw.text((x + 24, 49.5), label, font=label_font, fill=0, anchor="lm")
+
+    SLEEP_LABELS = {"15 min": "15", "30 min": "30", "End of chapter": "Chapter end", "Timer off": "Off"}
+
+    def draw_choice_menu(self, frame: ProfileMenuFrame) -> None:
+        if not frame.options:                     # older callers: one entry at a time
+            self.text(self.width / 2, 9, self.fitted(frame.top, art.font("bold", 16), 250), art.font("bold", 16), anchor="ma")
+            self.text(self.width / 2, 40, self.fitted(frame.bottom, art.font("regular", 13), 250),
+                      art.font("regular", 13), art.SECONDARY, "ma")
+            return
+        items = []
+        kinds = frame.kinds or ("",) * len(frame.options)
+        for option, kind in zip(frame.options, kinds):
+            if kind == "back":
+                items.append({"icon": "back"})
+            elif kind == "output":
+                headphones = option.endswith("Headphones")
+                items.append({"icon": "headphones" if headphones else "speaker",
+                              "label": "Headphones" if headphones else "Speaker"})
+            elif kind == "profile":
+                items.append({"initial": option[:1], "label": option})
+            else:
+                items.append({"label": self.SLEEP_LABELS.get(option, option)})
+        if frame.title == "Sleep timer":
+            self.paste(art.icon("moon", 26), 8, 5)
+            self.text(42, 4, "Sleep timer", art.font("bold", 15))
+        else:
+            only_profiles = all(kind in ("back", "profile") for kind in kinds)
+            self.text(8, 4, "Who is listening?" if only_profiles else frame.title, art.font("bold", 15))
+        self.choice_strip(items, frame.selected_index, 4, 252, 32, 28, active=frame.active_index)
 
     def draw_bluetooth_menu(self, frame: BluetoothMenuFrame) -> None:
-        title = fit_text(self.draw, frame.top, self.font_top, self.width)
-        self.draw_centered_text(title, self.font_top, y=9, fill=255)
-        self.draw_option_row(frame.options, frame.selected_index, y=40)
+        self.paste(art.icon("bluetooth", 26), 6, 4)
+        self.text(38, 4, frame.top, art.font("bold", 15))
+        items = [{"icon": "back"} if option == "Back" else {"label": option} for option in frame.options]
+        self.choice_strip(items, frame.selected_index, 4, 252, 32, 28)
 
-    def draw_bluetooth_devices(self, frame: BluetoothDevicesFrame) -> None:
-        title = fit_text(self.draw, frame.top, self.font_top, self.width)
-        bottom = fit_text(self.draw, frame.bottom, self.font_bottom, self.width)
-        self.draw_centered_text(title, self.font_top, y=9, fill=255)
-        self.draw_centered_text(bottom, self.font_bottom, y=40, fill=180)
-
-    def draw_option_row(self, options: tuple[str, ...], selected_index: int, y: int) -> None:
-        margin = 5
-        gap = 4
-        option_h = 18
-        count = max(1, len(options))
-        option_w = (self.width - margin * 2 - gap * (count - 1)) // count
-        if count >= 5:      # many buttons: widths follow the labels so none gets cut off
-            self.draw_proportional_option_row(options, selected_index, y, 3, 2, option_h)
-            return
-        for index, option in enumerate(options):
-            if count == 1:
-                option_w = min(90, self.width - margin * 2)
-                x = (self.width - option_w) // 2
-                right = x + option_w
-            else:
-                x = margin + index * (option_w + gap)
-                right = self.width - margin if index == count - 1 else x + option_w
-            box = (x, y, right, y + option_h)
-            selected = index == selected_index
-            fill = 255 if selected else 0
-            outline = 255 if selected else 120
-            text_fill = 0 if selected else 255
-            self.draw.rounded_rectangle(box, radius=3, fill=fill, outline=outline)
-            label = fit_text(self.draw, option, self.font_bottom, max(1, right - x - 8))
-            self.draw_centered_in_box(label, self.font_bottom, box, fill=text_fill)
-
-    def draw_proportional_option_row(self, options, selected_index, y, margin, gap, option_h) -> None:
-        available = self.width - margin * 2 - gap * (len(options) - 1)
-        needed = [text_width(self.draw, option, self.font_bottom) + 6 for option in options]
-        spare = max(0, available - sum(needed))
-        widths = [w + spare // len(options) for w in needed]
-        if sum(needed) > available:          # still too wide: equal widths, labels shortened
-            widths = [available // len(options)] * len(options)
-        x = margin
-        for index, (option, option_w) in enumerate(zip(options, widths)):
-            right = self.width - margin if index == len(options) - 1 else x + option_w
-            box = (x, y, right, y + option_h)
-            selected = index == selected_index
-            self.draw.rounded_rectangle(box, radius=3, fill=255 if selected else 0, outline=255 if selected else 120)
-            label = fit_text(self.draw, option, self.font_bottom, max(1, right - x - 4))
-            self.draw_centered_in_box(label, self.font_bottom, box, fill=0 if selected else 255)
-            x = right + gap
+    def draw_bluetooth_devices(self, frame) -> None:
+        self.paste(art.icon("bluetooth", 22), 6, 5)
+        self.text(34, 5, self.fitted(frame.top, art.font("bold", 15), 214), art.font("bold", 15))
+        self.text(self.width / 2, 40, self.fitted(frame.bottom, art.font("regular", 14), 248),
+                  art.font("regular", 14), art.SECONDARY, "ma")
 
     def draw_wifi_setup(self, frame: WifiSetupFrame) -> None:
-        top = fit_text(self.draw, frame.top, self.font_bottom, self.width)
-        bottom = fit_text(self.draw, frame.bottom, self.font_bottom, self.width)
-        self.draw_centered_text(top, self.font_bottom, y=13, fill=255)
-        self.draw_centered_text(bottom, self.font_bottom, y=40, fill=180)
+        self.text(self.width / 2, 10, self.fitted(frame.top, art.font("bold", 14), 250), art.font("bold", 14), anchor="ma")
+        self.text(self.width / 2, 38, self.fitted(frame.bottom, art.font("regular", 13), 250),
+                  art.font("regular", 13), art.SECONDARY, "ma")
+
+    def draw_two_line(self, frame: TwoLineFrame) -> None:
+        mood = TWO_LINE_MOODS.get(frame.top, "")
+        if mood == "battery":
+            self.paste(art.face("wide"), 2, 1)
+            level = self.battery[0] if self.battery else 0
+            self.paste(art.icon("battery", 34, art.PRIMARY, 0, level=level), 72, 4)
+            self.text(112, 21, self.fitted(frame.bottom or frame.top, art.font("bold", 15), 140), art.font("bold", 15), anchor="lm")
+            if self.battery:
+                self.draw.text((74, 44), f"{level} %", font=art.font("mono", 11), fill=art.SECONDARY)
+            return
+        if mood in ("headphones", "speaker"):
+            self.paste(art.icon(mood, 40), 12, 12)
+            x = 66
+        elif mood:
+            self.paste(art.face(mood), 2, 1)
+            x = 72
+        else:
+            x = 0
+        width = self.width - x - 4
+        top_font = art.font("bold", 16)
+        top = oled_safe_text(frame.top)
+        bottom_font = art.font("regular", 13)
+        if x == 0:                                   # plain message, centred
+            if art.text_width(top, top_font) > width:
+                top_font = art.font("bold", 14)
+            self.draw.text((self.width / 2, 10), art.fit(top, top_font, width), font=top_font, fill=art.PRIMARY, anchor="ma")
+            self.draw.text((self.width / 2, 38), art.fit(oled_safe_text(frame.bottom), bottom_font, width),
+                           font=bottom_font, fill=art.SECONDARY, anchor="ma")
+            return
+        first, second = art.wrap_two(top, art.font("bold", 15), width)
+        if second:
+            self.draw.text((x, 2), first, font=art.font("bold", 15), fill=art.PRIMARY)
+            self.draw.text((x, 19), second, font=art.font("bold", 15), fill=art.PRIMARY)
+            bottom_y = 40
+        else:
+            self.draw.text((x, 8), first, font=top_font, fill=art.PRIMARY)
+            bottom_y = 34
+        if frame.bottom:
+            self.draw.text((x, bottom_y), art.fit(oled_safe_text(frame.bottom), bottom_font, width),
+                           font=bottom_font, fill=art.SECONDARY)
 
     def draw_screen_saver(self, frame: ScreenSaverFrame) -> None:
         if frame.mode == "clock":
-            clock_text = frame.clock_text or "--:-- --"
-            label = fit_text(self.draw, clock_text, self.font_splash, self.width)
-            self.draw_centered_text(label, self.font_splash, y=17, fill=255)
+            # sleeping Franz next to the time; both drift a little so nothing burns in
+            drift = (0, 6, 12, 6, 0, -6)[(frame.frame_index // 450) % 6]
+            self.paste(art.face("sleep"), 22 + drift, 1)
+            clock_text = frame.clock_text or "--:--"
+            self.draw.text((152 + drift, 33), clock_text, font=art.font("bold", 36), fill=art.PRIMARY, anchor="mm")
             return
 
         fonts = self.font_screen_saver or [self.font_top]
@@ -419,98 +607,6 @@ class Sh1122Display:
         left, _top, right, _bottom = self.draw.textbbox((0, 0), text, font=font)
         x = max(0, (self.width - (right - left)) // 2)
         self.draw.text((x, y), text, font=font, fill=fill)
-
-    def draw_right_aligned_text(self, text: str, font, y: int, right: int, fill: int) -> None:
-        text = oled_safe_text(text)
-        left, _top, text_right, _bottom = self.draw.textbbox((0, 0), text, font=font)
-        x = max(0, right - (text_right - left))
-        self.draw.text((x, y), text, font=font, fill=fill)
-
-    def draw_bottom_right_text(self, text: str, font, fill: int, margin: int = 0) -> None:
-        text = oled_safe_text(text)
-        left, top, right, bottom = self.draw.textbbox((0, 0), text, font=font)
-        x = max(0, self.width - margin - (right - left) - left)
-        y = max(0, self.height - margin - (bottom - top) - top)
-        self.draw.text((x, y), text, font=font, fill=fill)
-
-    def draw_bottom_left_text(self, text: str, font, fill: int, margin: int = 0) -> None:
-        text = oled_safe_text(text)
-        left, top, _right, bottom = self.draw.textbbox((0, 0), text, font=font)
-        x = max(0, margin - left)
-        y = max(0, self.height - margin - (bottom - top) - top)
-        self.draw.text((x, y), text, font=font, fill=fill)
-
-    def draw_centered_in_box(self, text: str, font, box: tuple[int, int, int, int], fill: int) -> None:
-        text = oled_safe_text(text)
-        left, top, right, bottom = self.draw.textbbox((0, 0), text, font=font)
-        box_left, box_top, box_right, box_bottom = box
-        x = box_left + max(0, (box_right - box_left - (right - left)) // 2) - left
-        y = box_top + max(0, (box_bottom - box_top - (bottom - top)) // 2) - top
-        self.draw.text((x, y), text, font=font, fill=fill)
-
-    def two_lines(self, text: str, font) -> tuple[str, str] | None:
-        """Split `text` into two centred lines when it is too wide for one; None if it does not fit."""
-        text = oled_safe_text(text)
-        if text_width(self.draw, text, self.font_home_title) <= self.width:
-            return None
-        words = text.split()
-        best: tuple[str, str] | None = None
-        for cut in range(1, len(words)):
-            first, second = " ".join(words[:cut]), " ".join(words[cut:])
-            if text_width(self.draw, first, font) <= self.width - 4 and text_width(self.draw, second, font) <= self.width - 4:
-                balance = abs(len(first) - len(second))
-                if best is None or balance < abs(len(best[0]) - len(best[1])):
-                    best = (first, second)
-        return best
-
-    def draw_battery(self, x: int, percent: int, charging: bool) -> None:
-        y = 2
-        width, height = 18, 9
-        self.draw.rectangle((x, y, x + width, y + height), outline=200)
-        self.draw.rectangle((x + width + 1, y + 3, x + width + 2, y + height - 3), fill=200)
-        level = max(0, min(100, int(percent)))
-        fill_width = round((width - 3) * level / 100)
-        if fill_width > 0:
-            self.draw.rectangle((x + 2, y + 2, x + 1 + fill_width, y + height - 2), fill=255 if level > 15 else 140)
-        label = f"{level}%" + (" +" if charging else "")
-        self.draw.text((x + width + 5, y - 1), label, font=self.font_battery, fill=170)
-
-    def draw_muted_icon(self, x: int = 2) -> None:
-        y = 1
-        self.draw.rectangle((x, y + 5, x + 4, y + 10), outline=255)
-        self.draw.polygon(
-            [
-                (x + 5, y + 5),
-                (x + 10, y + 1),
-                (x + 10, y + 14),
-                (x + 5, y + 10),
-            ],
-            outline=255,
-        )
-        self.draw.line((x + 13, y + 4, x + 18, y + 11), fill=255, width=2)
-        self.draw.line((x + 18, y + 4, x + 13, y + 11), fill=255, width=2)
-
-    def draw_bluetooth_icon(self, x: int = 2) -> None:
-        y = 1
-        mid = y + 7
-        self.draw.line((x + 7, y, x + 7, y + 14), fill=255, width=1)
-        self.draw.line((x + 7, y, x + 13, y + 5), fill=255, width=1)
-        self.draw.line((x + 13, y + 5, x + 4, y + 12), fill=255, width=1)
-        self.draw.line((x + 4, y + 2, x + 13, y + 9), fill=255, width=1)
-        self.draw.line((x + 13, y + 9, x + 7, y + 14), fill=255, width=1)
-
-    def draw_scrolling_text(self, text: str, font, y: int, fill: int, offset: int) -> None:
-        text = oled_safe_text(text)
-        width = text_width(self.draw, text, font)
-        gap = 48
-        scroll_distance = width + gap
-        pause_distance = 48
-        cycle_position = offset % (scroll_distance + pause_distance)
-        scroll_offset = 0 if cycle_position < pause_distance else cycle_position - pause_distance
-        x = -scroll_offset
-        while x < self.width:
-            self.draw.text((x, y), text, font=font, fill=fill)
-            x += scroll_distance
 
     def close(self) -> None:
         self.command([0xAE])
@@ -941,6 +1037,43 @@ def load_screen_saver_fonts(image_font_module):
     if not fonts:
         fonts.append(load_font(image_font_module, 14))
     return fonts
+
+
+SLEEP_CONFIRM_TOTAL_SECONDS = 30
+# Franz's face for short messages (English text as written in the code)
+TWO_LINE_MOODS = {
+    "Loading": "wide",
+    "Grabbing that book": "wide",
+    "Connecting to Wi-Fi": "wide",
+    "Switching profile": "wide",
+    "UPDATING": "wide",
+    "Bluetooth": "awake",
+    "Pairing": "wide",
+    "Unpairing": "wide",
+    "Put your device in pairing mode": "awake",
+    "Pair Bluetooth": "awake",
+    "Battery low": "battery",
+    "Battery empty": "sleep",
+    "No books": "awake",
+    "Books unavailable": "awake",
+    "Could not play": "awake",
+    "Playback stopped": "awake",
+    "Bluetooth failed": "awake",
+    "Wi-Fi connected": "happy",
+    "Paired Successfully!": "happy",
+    "Headphones": "headphones",
+    "Speaker": "speaker",
+}
+
+
+def timer_label(action: str) -> str:
+    """'' for the plain night button; '21' for '21 min'; 'K' style short mark for end of chapter."""
+    if action in ("Timer", ""):
+        return ""
+    digits = "".join(character for character in action if character.isdigit())
+    if digits:
+        return digits
+    return oled_safe_text("Ch. end")[:1] or "K"
 
 
 def screen_saver_word_specs(frame_index: int, width: int, height: int) -> list[dict[str, int]]:

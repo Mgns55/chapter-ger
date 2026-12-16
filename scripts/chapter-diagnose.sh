@@ -2,7 +2,7 @@
 # Collects everything needed to explain stutter, freezes and download problems
 # into one text file:  ~/chapter-diagnose.txt
 #
-#   curl -fsSL https://raw.githubusercontent.com/Mgns55/chapter-ger/main/scripts/chapter-diagnose.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Mgns55/franz-hoerbuch/main/scripts/chapter-diagnose.sh | bash
 #
 # Read-only except for one thing: it makes the system journal persistent, so the
 # logs of a freeze survive the reboot that follows it.

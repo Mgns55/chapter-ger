@@ -68,7 +68,7 @@ def discovery_messages(status: WebPlayerStatus) -> list[tuple[str, dict[str, Any
     device = {
         "identifiers": [node],
         "name": f"Chapter Player {socket.gethostname()}",
-        "manufacturer": "Chapter (Mgns55/chapter-ger)",
+        "manufacturer": "Chapter (Mgns55/franz-hoerbuch)",
         "model": "Audiobookshelf player",
         "sw_version": __version__,
     }

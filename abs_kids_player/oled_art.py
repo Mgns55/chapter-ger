@@ -46,7 +46,7 @@ _lock = threading.Lock()
 
 # ------------------------------------------------------------------ fonts
 def font(kind: str, size: int):
-    """kind: 'bold' / 'regular' (Andika, made for beginning readers), 'mono' (times), 'wordmark'."""
+    """kind: 'bold' / 'regular' (Andika, made for beginning readers), 'mono' (times)."""
     key = (kind, size)
     cached = _fonts.get(key)
     if cached is not None:
@@ -57,7 +57,6 @@ def font(kind: str, size: int):
         "bold": "Andika-Bold.ttf",
         "regular": "Andika-Regular.ttf",
         "mono": "JetBrainsMono-SemiBold.ttf",
-        "wordmark": "Bricolage-Wordmark.ttf",
     }
     loaded = None
     for path in (FONT_DIR / names.get(kind, names["bold"]), *map(Path, FALLBACK_FONTS)):
@@ -108,8 +107,12 @@ def wrap_two(text: str, used_font, width: int) -> tuple[str, str]:
 
 
 # ------------------------------------------------------------------ Franz
+MOODS = ("normal", "play", "sleep", "listen", "wait", "ask",
+         "excited", "sad", "confused", "surprised", "angry", "thinking")
+
+
 def face(mood: str):
-    """Franz as a ready 62 px grey picture (see franz_mascot.py, made by tools/make_assets.py)."""
+    """Franz as a ready 70 x 62 grey picture (made from design/franz by tools/make_assets.py)."""
     cached = _faces.get(mood)
     if cached is not None:
         return cached
@@ -119,8 +122,24 @@ def face(mood: str):
         image = Image.open(FACE_DIR / f"franz-{mood}.png").convert("L")
         image.load()
     except OSError:
-        image = Image.new("L", (61, FACE_HEIGHT), 0)
+        image = Image.new("L", (70, FACE_HEIGHT), 0)
     _faces[mood] = image
+    return image
+
+
+def logo():
+    """The Franz logo (mascot + name) for the start picture, 56 px high."""
+    cached = _faces.get("__logo__")
+    if cached is not None:
+        return cached
+    from PIL import Image
+
+    try:
+        image = Image.open(FACE_DIR / "logo.png").convert("L")
+        image.load()
+    except OSError:
+        image = None
+    _faces["__logo__"] = image
     return image
 
 

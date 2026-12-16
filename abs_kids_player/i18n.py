@@ -43,6 +43,8 @@ DISPLAY = {
     "Yes, I'm listening!": "Ja, ich höre!",
     "Chapter end": "Kapitelende",
     "Who is listening?": "Wer hört?",
+    "What's going on here?!": "Was ist denn hier los?!",
+    "Oops!": "Hoppla!",
     # Sleep timer on the device
     "Timer": "Nacht",
     "Sleep timer": "Schlafen nach",

@@ -227,6 +227,31 @@ class SetupHandlerTest(unittest.TestCase):
                 handler.send_header.assert_any_call("Content-Type", content_type)
         self.assertIn('event.request.mode !== "navigate"', SERVICE_WORKER)
 
+    def test_franz_pictures_are_served_and_paths_are_checked(self) -> None:
+        handler = post_handler(b"")
+        handler.path = "/assets/franz/sleep-dark.png"
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        handler.send_header.assert_any_call("Content-Type", "image/png")
+        for path in ("/assets/franz/../config.png", "/assets/franz/Sleep.png", "/assets/franz/a/b.png"):
+            with self.subTest(path=path):
+                odd = post_handler(b"")
+                odd.path = path
+                odd.send_static = Mock()
+                odd.send_page = Mock()
+                odd.send_error = Mock()
+                odd.do_GET()
+                odd.send_static.assert_not_called()
+
+    def test_device_badge(self) -> None:
+        from abs_kids_player.setup_server import render_device_badge
+
+        for hostname, expected in (("franzpro", "PRO"), ("franz", ""), ("kinderzimmer", "Kinderzimmer")):
+            with patch("abs_kids_player.setup_server.socket.gethostname", return_value=hostname):
+                self.assertIn(expected, render_device_badge())
+        with patch("abs_kids_player.setup_server.socket.gethostname", return_value="franz"):
+            self.assertEqual(render_device_badge(), "")
+
     def test_missing_cover_is_a_quiet_404(self) -> None:
         handler = post_handler(b"")
         handler.path = "/player/cover?id=li_1"

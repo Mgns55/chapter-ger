@@ -396,6 +396,11 @@ STATUS_EXTRAS: dict = {
     "output": "speaker", "headphones_available": False,
     "sleep_timer": "", "sleep_remaining": 0,
 }
+EASTER_EGG_FRAMES = {
+    "menu": TwoLineFrame("What's going on here?!", ""),
+    "volume": TwoLineFrame("Oops!", ""),
+}
+EASTER_EGG_FACE_SECONDS = 3.5
 # Nacht-Timer chosen on the setup page: None = nothing pending, "" = off, "15" / "30" / "chapter"
 PENDING_SLEEP_REQUEST: dict = {"value": None}
 WEB_SEEK_LIMIT_SECONDS = 600
@@ -1278,6 +1283,7 @@ def run_oled_service(
         book_load_in_progress = False
         book_load_generation = 0
         overlay_frame: DisplayFrame | None = None
+        egg_face: DisplayFrame | None = None
         overlay_until = 0.0
         playback_loading = False
         bluetooth_enabled = False
@@ -1608,7 +1614,7 @@ def run_oled_service(
                     menu.close_quick_menus()
                     menu_changed = True
                     last_input_at = now
-                    egg_player.play(
+                    started = egg_player.play(
                         egg,
                         volume=easter_eggs.egg_volume(
                             software_volume,
@@ -1621,6 +1627,8 @@ def run_oled_service(
                         ),
                     )
                     print(f"Easter egg: {egg}")
+                    if started:                     # Franz makes the matching face (shown below)
+                        egg_face = EASTER_EGG_FRAMES.get(egg)
 
                 # Amplifier: off while muted and - if enabled - while nothing is playing.
                 # That avoids the click when the audio stream starts or stops.
@@ -1681,6 +1689,10 @@ def run_oled_service(
                     overlay_frame = None
                     cached_home_frame = None
                     home_frame_loaded_at = now
+                if egg_face is not None:
+                    overlay_frame = egg_face
+                    overlay_until = now + EASTER_EGG_FACE_SECONDS
+                    egg_face = None
                 for command in commands:
                     if command.type == CommandType.SET_SLEEP_TIMER:
                         manual_sleep_timer.set(command.sleep_choice, playback.session, playback.current_time)

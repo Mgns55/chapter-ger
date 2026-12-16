@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from abs_kids_player import appliance_io, boot_splash, franz_mascot, oled_art
+from abs_kids_player import appliance_io, boot_splash, oled_art
 from abs_kids_player.rotary_ui import (
     ApplianceMenu,
     BluetoothMenuFrame,
@@ -178,21 +178,38 @@ class ScreensTest(unittest.TestCase):
 
 
 class MascotTest(unittest.TestCase):
-    def test_every_mood_has_an_oled_picture(self) -> None:
-        for mood in franz_mascot.MOODS:
+    def test_every_mood_has_oled_and_web_pictures(self) -> None:
+        web = oled_art.ASSET_DIR / "franz"
+        for mood in oled_art.MOODS:
             with self.subTest(mood=mood):
                 picture = Image.open(oled_art.FACE_DIR / f"franz-{mood}.png")
-                self.assertEqual(picture.height, oled_art.FACE_HEIGHT)
-                self.assertIn("<svg", franz_mascot.svg(mood))
+                self.assertEqual(picture.size, (70, oled_art.FACE_HEIGHT))
+                self.assertTrue(set(picture.convert("L").tobytes()) <= {level * 17 for level in range(16)})
+                for name in (f"{mood}.png", f"{mood}-dark.png"):
+                    self.assertEqual(Image.open(web / name).convert("RGBA").getchannel("A").getextrema()[0], 0)
 
-    def test_ears_sit_on_the_right_like_on_the_player(self) -> None:
-        svg = franz_mascot.svg("happy")
-        self.assertIn('<rect x="66" y="8"', svg)
-        self.assertIn('<rect x="90" y="8"', svg)
+    def test_logo_and_icons_are_there(self) -> None:
+        self.assertEqual(oled_art.logo().height, 56)
+        self.assertLessEqual(oled_art.logo().width + 44, 256)          # room for the PRO pill
+        for name, size in (("icon-192.png", 192), ("icon-512.png", 512), ("icon-maskable-512.png", 512),
+                           ("apple-touch-icon.png", 180), ("favicon-64.png", 64)):
+            self.assertEqual(Image.open(oled_art.ASSET_DIR / name).size, (size, size), name)
+        corner = Image.open(oled_art.ASSET_DIR / "apple-touch-icon.png").convert("RGB").getpixel((1, 1))
+        self.assertLess(min(corner), 230)                                # full bleed: no white corners for iOS
+        self.assertEqual(Image.open(oled_art.ASSET_DIR / "icon-512.png").getchannel("A").getpixel((0, 0)), 0)
+
+    def test_easter_eggs_make_faces(self) -> None:
+        from abs_kids_player.oled_service import EASTER_EGG_FRAMES
+
+        self.assertEqual(appliance_io.TWO_LINE_MOODS[EASTER_EGG_FRAMES["menu"].top], "angry")
+        self.assertEqual(appliance_io.TWO_LINE_MOODS[EASTER_EGG_FRAMES["volume"].top], "surprised")
+        for mood in appliance_io.TWO_LINE_MOODS.values():
+            if mood not in ("battery", "headphones", "speaker"):
+                self.assertIn(mood, oled_art.MOODS)
 
     def test_fonts_ship_with_their_licences(self) -> None:
-        for name in ("Andika-Bold.ttf", "Andika-Regular.ttf", "JetBrainsMono-SemiBold.ttf", "Bricolage-Wordmark.ttf",
-                     "OFL-andika.txt", "OFL-jetbrainsmono.txt", "OFL-bricolagegrotesque.txt"):
+        for name in ("Andika-Bold.ttf", "Andika-Regular.ttf", "JetBrainsMono-SemiBold.ttf",
+                     "OFL-andika.txt", "OFL-jetbrainsmono.txt"):
             self.assertTrue((oled_art.FONT_DIR / name).is_file(), name)
 
 

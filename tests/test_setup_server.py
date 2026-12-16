@@ -660,8 +660,9 @@ class SetupServerTest(unittest.TestCase):
         self.assertIn("<title>Franz und Franz Pro</title>", PAGE)
         self.assertIn('<h1 class="sr-only">Franz und Franz Pro</h1>', PAGE)
         self.assertIn('class="app-brand"', PAGE)
-        self.assertIn('<span class="app-logo" aria-hidden="true">{mascot}</span>', PAGE)
-        self.assertIn('<link rel="icon" type="image/svg+xml" href="/assets/franz-icon.svg">', PAGE)
+        self.assertIn('<img src="/assets/franz/logo.png" alt="Franz"', PAGE)
+        self.assertIn('<source srcset="/assets/franz/logo-dark.png" media="(prefers-color-scheme: dark)">', PAGE)
+        self.assertIn('<link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png">', PAGE)
         self.assertIn("Franz - Made with 🤍 in Wuppertal", PAGE)
         self.assertNotIn("border-radius: 24px;\n  background: var(--glass)", web_ui.STYLES)   # no floating pill
         self.assertIn("left: 0; right: 0; bottom: 0;", web_ui.STYLES)

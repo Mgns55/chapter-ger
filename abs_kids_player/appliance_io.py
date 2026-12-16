@@ -348,23 +348,19 @@ class Sh1122Display:
 
     # ---------------------------------------------------------------- screens
     def draw_splash(self, frame: SplashFrame) -> None:
-        if frame.text.strip().lower() not in ("chapter", "franz"):
+        picture = art.logo()
+        if frame.text.strip().lower() not in ("chapter", "franz") or picture is None:
             self.text(self.width / 2, self.height / 2, frame.text, art.font("bold", 24), art.PRIMARY, "mm")
             return
         badge = art.product_badge()
-        wordmark = art.font("wordmark", 40)
-        word_width = art.text_width("franz", wordmark)
         badge_width = 38 if badge else 0
-        franz = art.face("happy")
-        total = franz.width + 8 + word_width + (6 + badge_width if badge else 0)
+        total = picture.width + (6 + badge_width if badge else 0)
         x = (self.width - total) // 2
-        self.paste(franz, x, 1)
-        x += franz.width + 8
-        self.draw.text((x, 33), "franz", font=wordmark, fill=art.PRIMARY, anchor="lm")
+        self.paste(picture, x, (self.height - picture.height) // 2)
         if badge:
-            x += word_width + 6
-            self.paste(art.shape(badge_width, 18, 9, fill=art.PRIMARY), x, 24)
-            self.draw.text((x + badge_width / 2, 33.5), badge, font=art.font("bold", 12), fill=0, anchor="mm")
+            x += picture.width + 6
+            self.paste(art.shape(badge_width, 18, 9, fill=art.PRIMARY), x, 33)
+            self.draw.text((x + badge_width / 2, 42.5), badge, font=art.font("bold", 12), fill=0, anchor="mm")
 
     def draw_home(self, frame: HomeFrame) -> None:
         x = 74
@@ -471,7 +467,7 @@ class Sh1122Display:
         self.choice_strip(self.resume_items(frame.options), frame.selected_index, 70, 255, 37, 26, compact=True)
 
     def draw_startup_resume(self, frame: StartupResumeFrame) -> None:
-        self.paste(art.face("awake"), 2, 1)
+        self.paste(art.face("normal"), 1, 1)
         self.text(72, 0, "You were listening to", art.font("regular", 12), art.SECONDARY)
         self.text(72, 15, self.fitted(frame.title, art.font("bold", 15), 180), art.font("bold", 15))
         self.choice_strip(self.resume_items(frame.options), frame.selected_index, 70, 255, 37, 26, compact=True)
@@ -485,7 +481,7 @@ class Sh1122Display:
         self.choice_strip(items, frame.selected_index, 66, 252, 32, 28)
 
     def draw_sleep_confirm(self, frame: SleepConfirmFrame) -> None:
-        self.paste(art.face("drowsy"), 2, 1)
+        self.paste(art.face("ask"), 1, 1)
         self.text(72, 1, self.fitted("Still listening?", art.font("bold", 15), 180), art.font("bold", 15))
         self.paste(art.shape(180, 3, 1.5, fill=art.TRACK), 72, 27)
         left = max(0.0, min(1.0, frame.countdown_seconds / SLEEP_CONFIRM_TOTAL_SECONDS))
@@ -548,7 +544,7 @@ class Sh1122Display:
     def draw_two_line(self, frame: TwoLineFrame) -> None:
         mood = TWO_LINE_MOODS.get(frame.top, "")
         if mood == "battery":
-            self.paste(art.face("wide"), 2, 1)
+            self.paste(art.face("surprised"), 1, 1)
             level = self.battery[0] if self.battery else 0
             self.paste(art.icon("battery", 34, art.PRIMARY, 0, level=level), 72, 4)
             self.text(112, 21, self.fitted(frame.bottom or frame.top, art.font("bold", 15), 140), art.font("bold", 15), anchor="lm")
@@ -559,8 +555,8 @@ class Sh1122Display:
             self.paste(art.icon(mood, 40), 12, 12)
             x = 66
         elif mood:
-            self.paste(art.face(mood), 2, 1)
-            x = 72
+            self.paste(art.face(mood), 1, 1)
+            x = 73
         else:
             x = 0
         width = self.width - x - 4
@@ -575,12 +571,14 @@ class Sh1122Display:
                            font=bottom_font, fill=art.SECONDARY, anchor="ma")
             return
         first, second = art.wrap_two(top, art.font("bold", 15), width)
+        alone = not frame.bottom                     # nothing below: centre the words
         if second:
-            self.draw.text((x, 2), first, font=art.font("bold", 15), fill=art.PRIMARY)
-            self.draw.text((x, 19), second, font=art.font("bold", 15), fill=art.PRIMARY)
+            y = 12 if alone else 2
+            self.draw.text((x, y), first, font=art.font("bold", 15), fill=art.PRIMARY)
+            self.draw.text((x, y + 17), second, font=art.font("bold", 15), fill=art.PRIMARY)
             bottom_y = 40
         else:
-            self.draw.text((x, 8), first, font=top_font, fill=art.PRIMARY)
+            self.draw.text((x, 21 if alone else 8), first, font=top_font, fill=art.PRIMARY)
             bottom_y = 34
         if frame.bottom:
             self.draw.text((x, bottom_y), art.fit(oled_safe_text(frame.bottom), bottom_font, width),
@@ -590,7 +588,7 @@ class Sh1122Display:
         if frame.mode == "clock":
             # sleeping Franz next to the time; both drift a little so nothing burns in
             drift = (0, 6, 12, 6, 0, -6)[(frame.frame_index // 450) % 6]
-            self.paste(art.face("sleep"), 22 + drift, 1)
+            self.paste(art.face("sleep"), 20 + drift, 1)
             clock_text = frame.clock_text or "--:--"
             self.draw.text((152 + drift, 33), clock_text, font=art.font("bold", 36), fill=art.PRIMARY, anchor="mm")
             return
@@ -1042,25 +1040,27 @@ def load_screen_saver_fonts(image_font_module):
 SLEEP_CONFIRM_TOTAL_SECONDS = 30
 # Franz's face for short messages (English text as written in the code)
 TWO_LINE_MOODS = {
-    "Loading": "wide",
-    "Grabbing that book": "wide",
-    "Connecting to Wi-Fi": "wide",
-    "Switching profile": "wide",
-    "UPDATING": "wide",
-    "Bluetooth": "awake",
-    "Pairing": "wide",
-    "Unpairing": "wide",
-    "Put your device in pairing mode": "awake",
-    "Pair Bluetooth": "awake",
+    "Loading": "wait",
+    "Grabbing that book": "wait",
+    "Connecting to Wi-Fi": "listen",
+    "Switching profile": "thinking",
+    "UPDATING": "thinking",
+    "Bluetooth": "listen",
+    "Pairing": "listen",
+    "Unpairing": "thinking",
+    "Put your device in pairing mode": "listen",
+    "Pair Bluetooth": "listen",
     "Battery low": "battery",
-    "Battery empty": "sleep",
-    "No books": "awake",
-    "Books unavailable": "awake",
-    "Could not play": "awake",
-    "Playback stopped": "awake",
-    "Bluetooth failed": "awake",
-    "Wi-Fi connected": "happy",
-    "Paired Successfully!": "happy",
+    "Battery empty": "sad",
+    "No books": "confused",
+    "Books unavailable": "confused",
+    "Could not play": "sad",
+    "Playback stopped": "sad",
+    "Bluetooth failed": "sad",
+    "Wi-Fi connected": "excited",
+    "Paired Successfully!": "excited",
+    "What's going on here?!": "angry",       # easter egg: hold the menu knob
+    "Oops!": "surprised",                    # easter egg: hold the volume knob
     "Headphones": "headphones",
     "Speaker": "speaker",
 }

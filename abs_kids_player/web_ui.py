@@ -167,11 +167,10 @@ code {
 }
 .topbar.is-scrolled { box-shadow: 0 1px 0 var(--line); }
 .app-brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-.app-logo { width: 46px; height: 46px; flex: none; display: grid; place-items: center; }
-.app-logo svg { width: 46px; height: auto; display: block; filter: drop-shadow(0 3px 6px rgba(74, 40, 120, .22)); }
-.app-name { display: flex; flex-direction: column; min-width: 0; }
-.app-name strong { font: 600 17px/1.15 var(--font-display); letter-spacing: -0.01em; }
-.app-name span { font-size: 12px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-logo { display: block; flex: none; line-height: 0; }
+.app-logo img { height: 38px; width: auto; display: block; }
+.pro-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px; background: var(--yellow); color: #2E1946; font-size: 12px; font-weight: 800; letter-spacing: .04em; }
+.device-name { font-size: 13px; font-weight: 600; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-pills { display: flex; gap: 6px; flex: none; }
 .pill {
   display: inline-flex; align-items: center; gap: 5px;
@@ -250,7 +249,7 @@ main.app-main {
   width: min(68vw, 270px); aspect-ratio: 1;
   margin: 4px auto 22px;
   border-radius: 18px; overflow: hidden;
-  background: #E9DDF7;
+  background: rgba(255, 255, 255, .06);
   box-shadow: 0 22px 50px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .08) inset;
   transition: transform .5s var(--ease);
 }
@@ -258,9 +257,11 @@ main.app-main {
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .5s var(--ease); }
 .cover img.is-loaded { opacity: 1; }
 .cover-fallback { position: absolute; inset: 0; display: grid; place-items: center; }
-.cover-fallback svg { width: 70%; height: auto; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, .35)); }
+.cover-fallback img { position: static; width: 82%; height: auto; opacity: 1; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, .35)); }
 .stage[data-has-session="1"] .franz-idle, .stage[data-has-session="0"] .franz-play { display: none; }
-.mini-art svg { position: absolute; inset: 4px; width: calc(100% - 8px); height: auto; }
+.mini-art img.mini-franz { position: absolute; inset: 3px; width: calc(100% - 6px); height: auto; top: 50%; transform: translateY(-50%); }
+.notice-franz { width: 54px; height: auto; flex: none; margin: -6px 0 -6px -4px; }
+.empty-franz { width: 150px; height: auto; display: block; margin: 0 auto 6px; }
 .eyebrow {
   margin: 0 0 6px;
   font-size: 12px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase;
@@ -602,7 +603,7 @@ details.disclosure { position: relative; }
 }
 .mini-player.is-hidden { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(12px); visibility: hidden; }
 .mini-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; border: 0; background: none; color: inherit; text-align: left; padding: 0; }
-.mini-art { width: 42px; height: 42px; border-radius: 9px; flex: none; overflow: hidden; background: #E9DDF7; position: relative; }
+.mini-art { width: 42px; height: 42px; border-radius: 9px; flex: none; overflow: hidden; background: rgba(255, 255, 255, .08); position: relative; }
 .mini-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .mini-text { min-width: 0; }
 .mini-text strong, .mini-text span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

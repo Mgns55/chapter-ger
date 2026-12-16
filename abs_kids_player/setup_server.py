@@ -21,7 +21,6 @@ from urllib.parse import parse_qs, urlparse
 
 from . import i18n
 from . import web_ui
-from . import franz_mascot
 from . import __version__
 from .audio_cache import AudioCache, cache_dir as audio_cache_dir
 from .listening_log import summarize as summarize_listening
@@ -103,8 +102,10 @@ APP_ICONS = {
     "/assets/icon-maskable-512.png": "icon-maskable-512.png",
     "/assets/apple-touch-icon.png": "apple-touch-icon.png",
     "/apple-touch-icon.png": "apple-touch-icon.png",
+    "/assets/favicon-64.png": "favicon-64.png",
+    "/favicon.ico": "favicon-64.png",
 }
-SVG_ASSETS = {"/assets/franz-icon.svg": "franz-icon.svg", "/favicon.svg": "franz-icon.svg"}
+FRANZ_PICTURE = re.compile(r"^/assets/franz/([a-z]+(?:-dark)?)\.png$")
 COVER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 COVER_CACHE_ITEMS = 6
 COVER_TIMEOUT_SECONDS = 6
@@ -129,7 +130,7 @@ PAGE = """<!doctype html>
   <meta name="application-name" content="{device_name}">
   <title>Franz und Franz Pro</title>
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" type="image/svg+xml" href="/assets/franz-icon.svg">
+  <link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
   <style>{styles}</style>
@@ -137,12 +138,12 @@ PAGE = """<!doctype html>
 <body data-tab="overview">
   <header class="topbar">
     <div class="app-brand">
-      <span class="app-logo" aria-hidden="true">{mascot}</span>
-      <div class="app-name">
-        <h1 class="sr-only">Franz und Franz Pro</h1>
-        <strong>{device_name}</strong>
-        <span>{device_subtitle}</span>
-      </div>
+      <h1 class="sr-only">Franz und Franz Pro</h1>
+      <picture class="app-logo">
+        <source srcset="/assets/franz/logo-dark.png" media="(prefers-color-scheme: dark)">
+        <img src="/assets/franz/logo.png" alt="Franz" width="124" height="38">
+      </picture>
+      {device_badge}
     </div>
     <div class="status-pills">
       {battery_pill}
@@ -179,7 +180,7 @@ PAGE = """<!doctype html>
   </main>
   <div class="mini-player is-hidden" data-mini-player aria-hidden="true">
     <button class="mini-open" type="button" data-mini-open aria-label="Show now playing">
-      <span class="mini-art">{mascot_small}<img data-mini-cover alt="" hidden></span>
+      <span class="mini-art"><img class="mini-franz" src="/assets/franz/play-dark.png" alt=""><img data-mini-cover alt="" hidden></span>
       <span class="mini-text"><strong data-mini-title></strong><span data-mini-sub></span></span>
     </button>
     <button class="mini-play" type="button" data-mini-play aria-label="Play">{icon_play}</button>
@@ -277,8 +278,9 @@ class SetupHandler(BaseHTTPRequestHandler):
         if path == "/assets/chapter-logo.png":
             self.send_logo_png()
             return
-        if path in SVG_ASSETS:
-            self.send_static(ASSET_DIR / SVG_ASSETS[path], "image/svg+xml", "public, max-age=604800")
+        franz_picture = FRANZ_PICTURE.match(path)
+        if franz_picture:
+            self.send_static(ASSET_DIR / "franz" / f"{franz_picture.group(1)}.png", "image/png", "public, max-age=604800")
             return
         if path in APP_ICONS:
             self.send_static(ASSET_DIR / APP_ICONS[path], "image/png", "public, max-age=604800")
@@ -759,8 +761,10 @@ class SetupHandler(BaseHTTPRequestHandler):
         message_html = ""
         if message:
             css_class = "notice error" if is_error else "notice"
+            face = "sad" if is_error else "excited"
             message_html = (
-                f'<div class="{css_class}" role="status"><div>{message}</div>'
+                f'<div class="{css_class}" role="status"><img class="notice-franz" src="/assets/franz/{face}.png" alt="">'
+                f'<div>{message}</div>'
                 f'<button type="button" data-dismiss aria-label="Close">{web_ui.icon("close")}</button></div>'
             )
 
@@ -776,9 +780,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             ui_texts=ui_texts_json(),
             initial_status=script_json(i18n.json_value(player_status_payload(player_status))),
             device_name=html.escape(device_display_name()),
-            mascot=franz_svg("happy"),
-            mascot_small=franz_svg("play", extras=False),
-            device_subtitle=html.escape(device_subtitle(config)),
+            device_badge=render_device_badge(),
             battery_pill=render_battery_pill(player_status),
             wifi_pill=render_wifi_pill(wifi),
             icon_now=web_ui.icon("now"),
@@ -1554,7 +1556,7 @@ def render_player_status_value(status: WebPlayerStatus, csrf_token: str = "") ->
     <article class="stage" data-now-playing data-has-session="{"1" if has else "0"}" data-playing="{"1" if status.is_playing else "0"}" aria-label="Currently Playing">
       <div class="stage-backdrop" data-cover-backdrop></div>
       <div class="cover">
-        <div class="cover-fallback"><span class="franz-idle">{franz_svg("sleep")}</span><span class="franz-play">{franz_svg("play")}</span></div>
+        <div class="cover-fallback"><img class="franz-idle" src="/assets/franz/sleep-dark.png" alt=""><img class="franz-play" src="/assets/franz/play-dark.png" alt=""></div>
         <img data-cover alt=""{f' data-src="{cover}"' if cover else ""}>
       </div>
       <p class="eyebrow" data-now-playing-chapter>{html.escape(status.chapter) if has else ""}</p>
@@ -1591,7 +1593,10 @@ def render_listening_card() -> str:
         print(f"Listening summary failed: {error}")
         summaries = []
     if not summaries:
-        return f'<div class="group empty">{web_ui.icon("listening")}<p>Nothing listened yet.</p></div>'
+        return (
+            '<div class="group empty"><img class="empty-franz" src="/assets/franz/thinking.png" alt="">'
+            "<p>Nothing listened yet.</p></div>"
+        )
     blocks = []
     for summary in summaries:
         name = html.escape(summary.name) if summary.name else "Player"
@@ -2094,15 +2099,14 @@ def device_display_name() -> str:
     return " ".join(part[:1].upper() + part[1:] for part in name.split())
 
 
-def franz_svg(mood: str, extras: bool = True) -> str:
-    """Franz, the mascot, as inline SVG (light and dark backgrounds both work)."""
-    return franz_mascot.svg(mood, extras=extras)
-
-
-def device_subtitle(config: AppConfig) -> str:
-    if config.active_profile:
-        return f"Profile {config.active_profile}"
-    return "Audiobook player"
+def render_device_badge() -> str:
+    """'PRO' pill on a Franz Pro; another host name is shown as it is."""
+    name = device_display_name()
+    if name.lower().replace(" ", "") == "franzpro":
+        return '<span class="pro-badge">PRO</span>'
+    if name.lower() == "franz":
+        return ""
+    return f'<span class="device-name">{html.escape(name)}</span>'
 
 
 def web_app_manifest() -> dict:
@@ -2130,9 +2134,9 @@ def web_app_manifest() -> dict:
 # Used only where the browser allows it (https or localhost); plain http on the
 # home network works without it. Never caches the live page, only offers a
 # friendly page while the player is switched off.
-SERVICE_WORKER = """const OFFLINE = "chapter-offline-v1";
+SERVICE_WORKER = """const OFFLINE = "chapter-offline-v2";
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(OFFLINE).then((cache) => cache.addAll(["/assets/icon-192.png"])));
+  event.waitUntil(caches.open(OFFLINE).then((cache) => cache.addAll(["/assets/franz/sleep-dark.png"])));
   self.skipWaiting();
 });
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -2141,8 +2145,8 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(fetch(event.request).catch(() => new Response(
     '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#120c1d;color:#f4effc;' +
-    'font:17px -apple-system,system-ui,sans-serif;text-align:center"><div><img src="/assets/icon-192.png" width="96" ' +
-    'style="border-radius:22px"><p>Der Player ist gerade nicht erreichbar.<br>Ist er eingeschaltet und im WLAN?</p>' +
+    'font:17px -apple-system,system-ui,sans-serif;text-align:center"><div><img src="/assets/franz/sleep-dark.png" width="160" ' +
+    'alt=""><p>Der Player ist gerade nicht erreichbar.<br>Ist er eingeschaltet und im WLAN?</p>' +
     '<p><a style="color:#f7c928" href="/">Nochmal versuchen</a></p></div>',
     {headers: {"Content-Type": "text/html; charset=utf-8"}}
   )));

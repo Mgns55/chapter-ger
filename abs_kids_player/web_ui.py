@@ -259,6 +259,11 @@ main.app-main {
 .cover-fallback { position: absolute; inset: 0; display: grid; place-items: center; }
 .cover-fallback img { position: static; width: 82%; height: auto; opacity: 1; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, .35)); }
 .stage[data-has-session="1"] .franz-idle, .stage[data-has-session="0"] .franz-play { display: none; }
+.cover-fallback img.franz-idle { width: 100%; height: 100%; object-fit: cover; filter: none; }
+/* nothing playing: the stage takes the colour of the standby animation, so Franz floats freely */
+.stage[data-has-session="0"] { background: #410D50; }
+.stage[data-has-session="0"]::after { background: none; }
+.stage[data-has-session="0"] .cover { background: #410D50; box-shadow: none; transform: none; }
 .mini-art img.mini-franz { position: absolute; inset: 3px; width: calc(100% - 6px); height: auto; top: 50%; transform: translateY(-50%); }
 .notice-franz { width: 54px; height: auto; flex: none; margin: -6px 0 -6px -4px; }
 .empty-franz { width: 150px; height: auto; display: block; margin: 0 auto 6px; }
@@ -845,6 +850,10 @@ SCRIPT = r"""
       stage.setAttribute("data-playing", status.isPlaying ? "1" : "0");
     }
     $all("[data-session-only]").forEach(function (element) { element.classList.toggle("hidden", !status.hasSession); });
+    var standby = $("[data-standby]");
+    if (standby && !status.hasSession && !standby.getAttribute("src")) {
+      standby.setAttribute("src", standby.getAttribute("data-src"));     // loaded only when nothing plays
+    }
     $all("[data-idle-only]").forEach(function (element) { element.classList.toggle("hidden", Boolean(status.hasSession)); });
     if (title) { title.textContent = status.hasSession ? status.title : T.nothingPlaying; }
     if (author) { author.textContent = status.hasSession ? (status.author || "") : ""; }

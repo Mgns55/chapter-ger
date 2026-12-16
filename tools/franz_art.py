@@ -17,10 +17,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
-MOODS = [["normal", "play", "sleep", "listen", "wait", "ask"],
-         ["excited", "sad", "confused", "surprised", "angry", "thinking"]]
-SHEET_ROWS = [(21, 264), (336, 574)]          # face rows on the mood sheet (labels excluded)
-LEFT, TOP, WIDTH, HEIGHT = 46, 42, 345, 258     # common canvas: body top-left at (LEFT, TOP)
+MOODS = ["normal", "play", "sleep", "listen",          # card sheet: 3 rows x 4 cards,
+         "wait", "ask", "excited", "sad",                # each with the colour face on top
+         "confused", "surprised", "angry", "thinking"]   # and a black OLED preview below
+LEFT, TOP, WIDTH, HEIGHT = 30, 30, 280, 245     # common canvas: body top-left at (LEFT, TOP)
 FLIEDER = (233, 221, 247)
 
 
@@ -57,35 +57,48 @@ def body_box(rgba: np.ndarray) -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
+def keep_franz(rgba: np.ndarray) -> np.ndarray:
+    """Franz plus real extras (the note); card edges, shadows and specks go."""
+    solid = (rgba[..., 3] > 60).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(solid, 8)
+    if count <= 1:
+        return rgba
+    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    height, width = solid.shape
+    keep = np.zeros(solid.shape, bool)
+    for index in range(1, count):
+        x, y, w, h, area = stats[index]
+        touches_edge = x <= 1 or y <= 1 or x + w >= width - 1 or y + h >= height - 1
+        if index == biggest or (area > 120 and not touches_edge):
+            keep |= labels == index
+    keep = cv2.dilate(keep.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    result = rgba.copy()
+    result[..., 3][~keep] = 0
+    return result
+
+
 def moods(sheet: Path) -> dict[str, Image.Image]:
+    """The 12 faces of the card sheet, each on the same canvas (body at the same place)."""
     image = np.asarray(Image.open(sheet).convert("RGB"))
-    background = np.median(image[0:10, 0:400].reshape(-1, 3), axis=0).astype(float)
-    ink = np.abs(image.astype(int) - background.astype(int)).sum(axis=2) > 40
+    dark = (image.astype(int).mean(axis=2) < 40).astype(np.uint8)
+    count, _labels, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+    previews = [tuple(int(v) for v in stats[i, :4]) for i in range(1, count)
+                if 175 <= stats[i, 2] <= 195 and 118 <= stats[i, 3] <= 132]     # the black OLED previews
+    previews.sort(key=lambda box: (round(box[1] / 100), box[0]))
+    if len(previews) != len(MOODS):
+        raise ValueError(f"expected {len(MOODS)} cards, found {len(previews)}")
     result = {}
-    for (y0, y1), names in zip(SHEET_ROWS, MOODS):
-        columns = ink[y0:y1].sum(axis=0)
-        bands, start = [], None
-        for x, value in enumerate(columns):
-            if value > 0 and start is None:
-                start = x
-            if value == 0 and start is not None:
-                bands.append((start, x))
-                start = None
-        merged: list[tuple[int, int]] = []
-        for band in bands:
-            if merged and band[0] - merged[-1][1] < 25:
-                merged[-1] = (merged[-1][0], band[1])
-            else:
-                merged.append(band)
-        if len(merged) != len(names):
-            raise ValueError(f"expected {len(names)} faces in a row, found {len(merged)}")
-        for (x0, x1), name in zip(merged, names):
-            rgba = cut_out(image[y0 - 6:y1 + 6, x0 - 6:x1 + 6], background)
-            bx, by, _w, _h = body_box(rgba)
-            canvas = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-            piece = Image.fromarray(rgba).crop((max(0, bx - LEFT), max(0, by - TOP), rgba.shape[1], rgba.shape[0]))
-            canvas.alpha_composite(piece, (max(0, LEFT - bx), max(0, TOP - by)))
-            result[name] = canvas
+    for (x, y, w, _h), name in zip(previews, MOODS):
+        region = image[y - 245:y - 4, x - 45:x + w + 45]
+        border = np.concatenate([region[:6].reshape(-1, 3), region[:, :6].reshape(-1, 3)])
+        rgba = cut_out(region, np.median(border, axis=0).astype(float))
+        rgba[..., 3][rgba[..., 3] < 30] = 0
+        rgba = keep_franz(rgba)
+        bx, by, _bw, _bh = body_box(rgba)
+        canvas = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+        piece = Image.fromarray(rgba).crop((max(0, bx - LEFT), max(0, by - TOP), rgba.shape[1], rgba.shape[0]))
+        canvas.alpha_composite(piece, (max(0, LEFT - bx), max(0, TOP - by)))
+        result[name] = canvas
     return result
 
 
@@ -136,7 +149,7 @@ def to_oled(picture: Image.Image, width: int, height: int, crop: tuple[int, int,
 
 
 def oled_face(picture: Image.Image) -> Image.Image:
-    return to_oled(picture, 70, 62, crop=(LEFT - 30, 0, LEFT + 290, HEIGHT))
+    return to_oled(picture, 70, 62)
 
 
 def logo(path: Path) -> Image.Image:
@@ -149,24 +162,38 @@ def logo(path: Path) -> Image.Image:
                          min(picture.width, box[2] + pad), min(picture.height, box[3] + pad)))
 
 
-def app_icon(path: Path) -> tuple[Image.Image, Image.Image]:
-    """(rounded icon with transparent corners, full-bleed square for iOS/maskable)."""
-    image = np.asarray(Image.open(path).convert("RGB")).astype(np.uint8)
-    values = image.astype(int)
-    saturated = (values.max(axis=2) - values.min(axis=2) > 45) | (values.mean(axis=2) < 90)
-    shape = filled(biggest_part(saturated)).astype(np.uint8)
-    shape = cv2.morphologyEx(shape, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    x, y, w, h = cv2.boundingRect(shape)
-    side = max(w, h)
-    crop = image[y:y + side, x:x + side].copy()
-    mask = cv2.erode(shape[y:y + side, x:x + side], np.ones((3, 3), np.uint8))
-    soft = cv2.GaussianBlur(mask.astype(np.float32), (0, 0), 1.2)
-    rounded = Image.fromarray(np.dstack([crop, (soft * 255).astype(np.uint8)]))
-    holes = (1 - mask).astype(np.uint8) * 255
-    small = cv2.resize(crop, (side // 4, side // 4), interpolation=cv2.INTER_AREA)
-    small_holes = cv2.dilate(cv2.resize(holes, (side // 4, side // 4), interpolation=cv2.INTER_NEAREST),
-                             np.ones((3, 3), np.uint8))
-    filled_small = cv2.GaussianBlur(cv2.inpaint(small, small_holes, 12, cv2.INPAINT_TELEA), (0, 0), 6)
-    big = cv2.resize(filled_small, (side, side), interpolation=cv2.INTER_CUBIC)
-    bleed = (crop * soft[..., None] + big * (1 - soft[..., None])).astype(np.uint8)
-    return rounded, Image.fromarray(bleed)
+def app_icon(path: Path) -> tuple[Image.Image, Image.Image, Image.Image]:
+    """From the full-bleed square artwork: (rounded with transparent corners, full bleed, maskable)."""
+    from PIL import ImageDraw, ImageFilter
+
+    square = Image.open(path).convert("RGB")
+    side = min(square.size)
+    square = square.crop((0, 0, side, side))
+    big = side * 2
+    mask = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1), radius=big * 0.225, fill=255)
+    rounded = square.convert("RGBA")
+    rounded.putalpha(mask.resize((side, side), Image.LANCZOS))
+    # maskable: the launcher may cut a circle (safe zone = middle 80 %), so give Franz room
+    border = np.concatenate([np.asarray(square)[:8].reshape(-1, 3), np.asarray(square)[-8:].reshape(-1, 3),
+                             np.asarray(square)[:, :8].reshape(-1, 3), np.asarray(square)[:, -8:].reshape(-1, 3)])
+    maskable = Image.new("RGB", (side, side), tuple(int(v) for v in np.median(border, axis=0)))
+    inner = round(side * 0.76)
+    feather = Image.new("L", (inner, inner), 0)
+    edge = round(inner * 0.08)
+    ImageDraw.Draw(feather).rectangle((edge, edge, inner - edge, inner - edge), fill=255)
+    feather = feather.filter(ImageFilter.GaussianBlur(edge / 2))
+    maskable.paste(square.resize((inner, inner), Image.LANCZOS), ((side - inner) // 2, (side - inner) // 2), feather)
+    return rounded, square, maskable
+
+
+def splash_screen(path: Path, width: int, height: int) -> Image.Image:
+    """The splash artwork (logo on cream) for one screen size: logo centred, 72 % of the width."""
+    source = Image.open(path).convert("RGB")
+    background = source.getpixel((4, 4))
+    picture = logo(path)
+    target_width = round(width * 0.72)
+    scaled = picture.resize((target_width, round(picture.height * target_width / picture.width)), Image.LANCZOS)
+    screen = Image.new("RGBA", (width, height), background + (255,))
+    screen.alpha_composite(scaled, ((width - scaled.width) // 2, (height - scaled.height) // 2))
+    return screen.convert("RGB")

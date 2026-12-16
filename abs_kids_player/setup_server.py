@@ -105,7 +105,15 @@ APP_ICONS = {
     "/assets/favicon-64.png": "favicon-64.png",
     "/favicon.ico": "favicon-64.png",
 }
-FRANZ_PICTURE = re.compile(r"^/assets/franz/([a-z]+(?:-dark)?)\.png$")
+FRANZ_PICTURE = re.compile(r"^/assets/franz/([a-z0-9]+(?:-[a-z0-9]+)?)\.(png|webp)$")
+# start screens of the installed web app on iPhones: (file size, css width, css height, pixel ratio)
+IPHONE_SPLASHES = (
+    ("1170x2532", 390, 844, 3), ("1179x2556", 393, 852, 3), ("1290x2796", 430, 932, 3),
+    ("1206x2622", 402, 874, 3), ("1320x2868", 440, 956, 3), ("1125x2436", 375, 812, 3),
+    ("1242x2688", 414, 896, 3), ("828x1792", 414, 896, 2), ("750x1334", 375, 667, 2),
+    ("1242x2208", 414, 736, 3),
+)
+SPLASH_BACKGROUND = "#FCF7F1"
 COVER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 COVER_CACHE_ITEMS = 6
 COVER_TIMEOUT_SECONDS = 6
@@ -133,6 +141,7 @@ PAGE = """<!doctype html>
   <link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  {startup_images}
   <style>{styles}</style>
 </head>
 <body data-tab="overview">
@@ -280,7 +289,8 @@ class SetupHandler(BaseHTTPRequestHandler):
             return
         franz_picture = FRANZ_PICTURE.match(path)
         if franz_picture:
-            self.send_static(ASSET_DIR / "franz" / f"{franz_picture.group(1)}.png", "image/png", "public, max-age=604800")
+            name, kind = franz_picture.groups()
+            self.send_static(ASSET_DIR / "franz" / f"{name}.{kind}", f"image/{kind}", "public, max-age=604800")
             return
         if path in APP_ICONS:
             self.send_static(ASSET_DIR / APP_ICONS[path], "image/png", "public, max-age=604800")
@@ -781,6 +791,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             initial_status=script_json(i18n.json_value(player_status_payload(player_status))),
             device_name=html.escape(device_display_name()),
             device_badge=render_device_badge(),
+            startup_images=render_startup_images(),
             battery_pill=render_battery_pill(player_status),
             wifi_pill=render_wifi_pill(wifi),
             icon_now=web_ui.icon("now"),
@@ -1556,7 +1567,7 @@ def render_player_status_value(status: WebPlayerStatus, csrf_token: str = "") ->
     <article class="stage" data-now-playing data-has-session="{"1" if has else "0"}" data-playing="{"1" if status.is_playing else "0"}" aria-label="Currently Playing">
       <div class="stage-backdrop" data-cover-backdrop></div>
       <div class="cover">
-        <div class="cover-fallback"><img class="franz-idle" src="/assets/franz/sleep-dark.png" alt=""><img class="franz-play" src="/assets/franz/play-dark.png" alt=""></div>
+        <div class="cover-fallback"><img class="franz-idle" data-standby {'src="/assets/franz/standby.webp" ' if not has else ""}data-src="/assets/franz/standby.webp" alt=""><img class="franz-play" src="/assets/franz/play-dark.png" alt=""></div>
         <img data-cover alt=""{f' data-src="{cover}"' if cover else ""}>
       </div>
       <p class="eyebrow" data-now-playing-chapter>{html.escape(status.chapter) if has else ""}</p>
@@ -2099,6 +2110,16 @@ def device_display_name() -> str:
     return " ".join(part[:1].upper() + part[1:] for part in name.split())
 
 
+def render_startup_images() -> str:
+    """The Franz splash while the installed web app starts on an iPhone (one picture per screen size)."""
+    return "\n  ".join(
+        f'<link rel="apple-touch-startup-image" href="/assets/franz/splash-{size}.png" '
+        f'media="screen and (device-width: {width}px) and (device-height: {height}px) and '
+        f'(-webkit-device-pixel-ratio: {ratio}) and (orientation: portrait)">'
+        for size, width, height, ratio in IPHONE_SPLASHES
+    )
+
+
 def render_device_badge() -> str:
     """'PRO' pill on a Franz Pro; another host name is shown as it is."""
     name = device_display_name()
@@ -2120,7 +2141,7 @@ def web_app_manifest() -> dict:
         "scope": "/",
         "display": "standalone",
         "orientation": "portrait",
-        "background_color": "#120c1d",
+        "background_color": SPLASH_BACKGROUND,
         "theme_color": "#120c1d",
         "lang": "de" if i18n.active() else "en",
         "icons": [

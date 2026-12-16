@@ -3,9 +3,10 @@
     pip install opencv-python-headless fonttools pillow numpy
     python3 tools/make_assets.py [--fonts <folder with the source fonts>]
 
-Artwork (in the repo): design/franz/franz-stimmungen.png (12 moods), franz-logo.png,
-franz-app-icon.png. See tools/franz_art.py for how they are cut out and turned into
-OLED pictures.
+Artwork (in the repo, design/franz/): franz-stimmungen.png (12 mood cards),
+franz-splash.png (logo on cream), franz-app-icon.png (full-bleed square),
+franz-standby.webp (animation for the web page when nothing plays).
+See tools/franz_art.py for how they are cut out and turned into OLED pictures.
 
 Fonts (only needed with --fonts; from github.com/google/fonts, SIL Open Font License):
   Andika-Bold.ttf, Andika-Regular.ttf   ofl/andika        (copied unchanged: "Andika" is a reserved name)
@@ -13,7 +14,8 @@ Fonts (only needed with --fonts; from github.com/google/fonts, SIL Open Font Lic
   OFL-andika.txt, OFL-jetbrainsmono.txt the licence files from the same folders
 
 Made here:
-  abs_kids_player/assets/franz/<mood>.png, <mood>-dark.png, logo.png, logo-dark.png   web
+  abs_kids_player/assets/franz/<mood>.png, <mood>-dark.png, logo.png, logo-dark.png,
+                                standby.webp, splash-<w>x<h>.png              web
   abs_kids_player/assets/oled/franz-<mood>.png, logo.png, splash-*.bin                OLED
   abs_kids_player/assets/icon-*.png, apple-touch-icon.png, favicon-64.png              app icons
 """
@@ -72,7 +74,7 @@ def build_franz() -> None:
         save_web(picture, web / f"{name}.png")
         save_web(franz_art.dark_variant(picture), web / f"{name}-dark.png")
         franz_art.oled_face(picture).save(oled / f"franz-{name}.png")
-    logo = franz_art.logo(DESIGN / "franz-logo.png")
+    logo = franz_art.logo(DESIGN / "franz-splash.png")
     height = 132
     web_logo = logo.resize((round(logo.width * height / logo.height), height), Image.LANCZOS)
     save_web(web_logo, web / "logo.png")
@@ -83,16 +85,25 @@ def build_franz() -> None:
 
 
 def build_icons() -> None:
-    rounded, bleed = franz_art.app_icon(DESIGN / "franz-app-icon.png")
+    rounded, bleed, maskable = franz_art.app_icon(DESIGN / "franz-app-icon.png")
     rounded.resize((512, 512), Image.LANCZOS).save(ASSETS / "icon-512.png", optimize=True)
     rounded.resize((192, 192), Image.LANCZOS).save(ASSETS / "icon-192.png", optimize=True)
     rounded.resize((64, 64), Image.LANCZOS).save(ASSETS / "favicon-64.png", optimize=True)
     bleed.resize((180, 180), Image.LANCZOS).save(ASSETS / "apple-touch-icon.png", optimize=True)
-    # maskable: the launcher may cut a circle, so keep Franz inside the middle 80 %
-    maskable = bleed.resize((512, 512), Image.LANCZOS)
-    inner = bleed.resize((420, 420), Image.LANCZOS)
-    maskable.paste(inner, (46, 46))
-    maskable.save(ASSETS / "icon-maskable-512.png", optimize=True)
+    maskable.resize((512, 512), Image.LANCZOS).save(ASSETS / "icon-maskable-512.png", optimize=True)
+
+
+# iPhone start screens of the installed web app (portrait, device pixels)
+SPLASH_SIZES = ((1170, 2532), (1179, 2556), (1290, 2796), (1206, 2622), (1320, 2868), (1125, 2436), (1242, 2688),
+                (828, 1792), (750, 1334), (1242, 2208))
+
+
+def build_web_extras() -> None:
+    web = ASSETS / "franz"
+    for width, height in SPLASH_SIZES:
+        screen = franz_art.splash_screen(DESIGN / "franz-splash.png", width, height)
+        screen.quantize(256, method=Image.Quantize.MEDIANCUT).save(web / f"splash-{width}x{height}.png", optimize=True)
+    shutil.copyfile(DESIGN / "franz-standby.webp", web / "standby.webp")
 
 
 def build_splash() -> None:
@@ -123,6 +134,7 @@ def main() -> None:
         build_fonts(arguments.fonts)
     build_franz()
     build_icons()
+    build_web_extras()
     build_splash()
     print("assets written to", ASSETS)
 

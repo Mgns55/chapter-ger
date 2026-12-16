@@ -25,6 +25,7 @@ from abs_kids_player.player_control import (
     save_web_player_status,
 )
 from abs_kids_player.rotary_ui import ApplianceMenu
+from abs_kids_player.setup_server import ASSET_DIR as ASSETS
 from abs_kids_player.setup_server import (
     SERVICE_WORKER,
     SetupHandler,
@@ -242,6 +243,22 @@ class SetupHandlerTest(unittest.TestCase):
                 odd.send_error = Mock()
                 odd.do_GET()
                 odd.send_static.assert_not_called()
+
+    def test_standby_animation_and_start_screens(self) -> None:
+        from abs_kids_player.setup_server import IPHONE_SPLASHES, render_player_status_value, render_startup_images
+
+        handler = post_handler(b"")
+        handler.path = "/assets/franz/standby.webp"
+        handler.do_GET()
+        handler.send_header.assert_any_call("Content-Type", "image/webp")
+        idle = render_player_status_value(WebPlayerStatus())
+        playing = render_player_status_value(WebPlayerStatus(title="X", duration=10))
+        self.assertIn('data-standby src="/assets/franz/standby.webp"', idle)
+        self.assertNotIn('data-standby src=', playing)        # only loaded when nothing plays
+        links = render_startup_images()
+        self.assertEqual(links.count('rel="apple-touch-startup-image"'), len(IPHONE_SPLASHES))
+        for size, _width, _height, _ratio in IPHONE_SPLASHES:
+            self.assertTrue((ASSETS / "franz" / f"splash-{size}.png").is_file(), size)
 
     def test_device_badge(self) -> None:
         from abs_kids_player.setup_server import render_device_badge

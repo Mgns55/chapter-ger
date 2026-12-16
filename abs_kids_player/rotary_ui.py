@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -82,6 +83,8 @@ class HomeFrame:
     title_scrolling: bool = False
     section_letter: str = ""
     section_letter_fill: int = 0
+    ruler_position: float = -1.0   # where the light pill on the A-Z bar is (may be between letters)
+    ruler_appear: float = 0.0      # 0..1 while the bar fades in
     muted: bool = False
     bluetooth_connected: bool = False
     is_podcast: bool = False
@@ -355,6 +358,10 @@ HOME_RETURN_TIMEOUT_SECONDS = 5.0
 SECTION_LETTER_HOLD_SECONDS = 1.0
 SECTION_LETTER_FADE_SECONDS = 0.8
 SECTION_LETTER_MAX_FILL = 255
+RULER_LETTERS = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+RULER_APPEAR_SECONDS = 0.15
+RULER_GLIDE_SPEED = 18.0           # the pill glides to the next letter in about 0.15 s
+RULER_UMLAUTS = {"Ä": "A", "Ö": "O", "Ü": "U"}
 IGNORED_TITLE_PREFIX_WORDS = {"a", "the"}
 POWER_OFF_RESUME_REWIND_SECONDS = 10.0
 BOOK_TITLE_SPEECH_DELAY_SECONDS = 0.45
@@ -406,6 +413,9 @@ class ApplianceMenu:
         self.section_letter = ""
         self.section_letter_fill = 0
         self._section_letter_elapsed = 0.0
+        self.ruler_position = -1.0
+        self.ruler_appear = 0.0
+        self._ruler_target = -1.0
         self.group_series = True
         self.entries: list[LibraryEntry] = []
         self.entry_index = 0
@@ -860,6 +870,8 @@ class ApplianceMenu:
                     first.author,
                     section_letter=self.section_letter,
                     section_letter_fill=self.section_letter_fill,
+                    ruler_position=round(self.ruler_position, 2),
+                    ruler_appear=round(self.ruler_appear, 2),
                     series_count=len(entry.book_indexes),
                     cover_key=first.id,
                     cover_url=first.cover_url,
@@ -871,6 +883,8 @@ class ApplianceMenu:
                 series_position=book.series_position,
                 section_letter=self.section_letter,
                 section_letter_fill=self.section_letter_fill,
+                ruler_position=round(self.ruler_position, 2),
+                ruler_appear=round(self.ruler_appear, 2),
                 is_podcast=book_is_podcast(book),
                 cover_key=book.id,
                 cover_url=book.cover_url,
@@ -1083,7 +1097,15 @@ class ApplianceMenu:
         if not self.section_letter:
             return
 
-        self._section_letter_elapsed += max(0.0, elapsed_seconds)
+        step = max(0.0, elapsed_seconds)
+        self.ruler_appear = min(1.0, self.ruler_appear + step / RULER_APPEAR_SECONDS)
+        if self._ruler_target >= 0:
+            distance = self._ruler_target - self.ruler_position
+            if abs(distance) < 0.02:
+                self.ruler_position = self._ruler_target
+            else:                              # glide, quick at first and gently at the end
+                self.ruler_position += distance * (1.0 - math.exp(-step * RULER_GLIDE_SPEED))
+        self._section_letter_elapsed += step
         if self._section_letter_elapsed <= hold_seconds:
             self.section_letter_fill = SECTION_LETTER_MAX_FILL
             return
@@ -1141,11 +1163,29 @@ class ApplianceMenu:
         )
         self.section_letter_fill = SECTION_LETTER_MAX_FILL
         self._section_letter_elapsed = 0.0
+        self._ruler_target = float(ruler_index(self.section_letter))
+        if self.ruler_position < 0:            # bar was hidden: appear right at the letter
+            self.ruler_position = self._ruler_target
+            self.ruler_appear = 0.0
 
     def clear_section_letter(self) -> None:
         self.section_letter = ""
         self.section_letter_fill = 0
         self._section_letter_elapsed = 0.0
+        self.ruler_position = -1.0
+        self.ruler_appear = 0.0
+        self._ruler_target = -1.0
+
+    @property
+    def animating(self) -> bool:
+        """True while the A-Z bar moves or fades: the service then draws more often."""
+        if not self.section_letter:
+            return False
+        return (
+            self.ruler_appear < 1.0
+            or abs(self.ruler_position - self._ruler_target) > 0.01
+            or 0 < self.section_letter_fill < SECTION_LETTER_MAX_FILL
+        )
 
     def queue_chapter_jump(self, direction: int) -> None:
         if not self.session or not self.chapters:
@@ -1361,6 +1401,13 @@ def title_words(title: str) -> list[str]:
     if current:
         words.append("".join(current))
     return words
+
+
+def ruler_index(letter: str) -> int:
+    """Place of a section letter on the #A-Z bar (umlauts next to their letter, the rest on '#')."""
+    letter = RULER_UMLAUTS.get(letter, letter)
+    index = RULER_LETTERS.find(letter)
+    return index if index >= 0 else 0
 
 
 def section_letter_for_word(word: str) -> str:

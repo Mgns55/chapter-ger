@@ -172,6 +172,37 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(frame.options[frame.active_index], "30 min")
         self.assertEqual(frame.kinds[0], "back")
 
+    def test_letter_bar_glides_and_fades(self) -> None:
+        from abs_kids_player.models import Book
+        from abs_kids_player.rotary_ui import ruler_index
+
+        books = [Book(f"b{index}", title, "Autor", 100, "") for index, title in
+                 enumerate(["Anton", "Bibi", "Conni", "Emil", "Ärger im Zoo", "Zorro", "3 Freunde"])]
+        menu = ApplianceMenu(books)
+        menu.group_series = False
+        self.assertFalse(menu.animating)
+        menu.rotate_nav(1)
+        frame = menu.render()
+        self.assertEqual(frame.ruler_position, ruler_index(frame.section_letter))    # appears at its letter
+        self.assertTrue(menu.animating)                                             # fading in
+        for _ in range(10):
+            menu.tick_section_letter(1 / 30)
+        start = menu.ruler_position
+        menu.rotate_nav(1)
+        target = ruler_index(menu.section_letter)
+        menu.tick_section_letter(1 / 30)
+        between = menu.ruler_position
+        self.assertTrue(min(start, target) < between < max(start, target))           # on its way
+        self.assertTrue(menu.animating)
+        for _ in range(15):                                   # half a second: arrived, still within the hold
+            menu.tick_section_letter(1 / 30)
+        self.assertEqual(menu.ruler_position, target)
+        self.assertFalse(menu.animating)                                            # holding still
+        menu.tick_section_letter(1.5)
+        self.assertEqual(menu.render().ruler_position, -1.0)                        # gone again
+        self.assertEqual(ruler_index("Ä"), ruler_index("A"))
+        self.assertEqual(ruler_index("#"), 0)
+
     def test_timer_button_text(self) -> None:
         self.assertEqual(appliance_io.timer_label("Timer"), "")
         self.assertEqual(appliance_io.timer_label("21 min"), "21")

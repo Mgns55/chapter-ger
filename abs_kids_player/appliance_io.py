@@ -385,20 +385,49 @@ class Sh1122Display:
         else:
             self.draw.text((x, 12), first, font=title_font, fill=art.PRIMARY)
             sub_y = 34
+        ruler = self.ruler_strength(frame)
+        # the author line gives way to the A-Z bar and comes back only when the bar has almost gone,
+        # so the two never sit on top of each other
+        keep = max(0.0, 1.0 - ruler / 0.18)
         corner = frame.series_position or ("Podcast" if frame.is_podcast else "")
         corner_width = art.text_width(oled_safe_text(corner), art.font("mono", 11)) + 6 if corner else 0
         sub_font = art.font("regular", 13)
         sub = frame.bottom
-        if sub:
-            self.text(x, sub_y, self.fitted(sub, sub_font, self.width - x - 3 - corner_width), sub_font, art.SECONDARY)
-        if corner:
-            corner_font = art.font("mono", 11) if frame.series_position else art.font("bold", 11)
-            self.text(self.width - 3, 61, corner, corner_font, art.SECONDARY, "rs")
-        if frame.section_letter and frame.section_letter_fill > 0:
-            # fast scrolling: the first letter, big, on the cover
-            self.paste(art.shape(38, 38, 10, fill=0), 2 + 11, 2 + 11)
-            self.draw.text((2 + 30, 2 + 31), frame.section_letter, font=art.font("bold", 30),
-                           fill=max(0, min(255, frame.section_letter_fill)), anchor="mm")
+        if keep > 0.02:
+            if sub:
+                self.text(x, sub_y, self.fitted(sub, sub_font, self.width - x - 3 - corner_width), sub_font,
+                          int(art.SECONDARY * keep))
+            if corner:
+                corner_font = art.font("mono", 11) if frame.series_position else art.font("bold", 11)
+                self.text(self.width - 3, 61, corner, corner_font, int(art.SECONDARY * keep), "rs")
+        if ruler > 0.02:
+            self.draw_ruler(frame, ruler, x + 2, self.width - 6)
+
+    @staticmethod
+    def ruler_strength(frame: HomeFrame) -> float:
+        if not frame.section_letter or frame.ruler_position < 0 or frame.section_letter_fill <= 0:
+            return 0.0
+        return max(0.0, min(1.0, frame.ruler_appear)) * frame.section_letter_fill / 255
+
+    RULER_LETTERS = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+    def draw_ruler(self, frame: HomeFrame, strength: float, x0: int, x1: int) -> None:
+        """The #A-Z bar: small letters, the nearby ones a little brighter, a light pill gliding along."""
+        letters = self.RULER_LETTERS
+        step = (x1 - x0) / (len(letters) - 1)
+        y = 53
+        small = art.font("bold", 9)
+        position = frame.ruler_position
+        for index, letter in enumerate(letters):
+            distance = abs(index - position)
+            glow = max(0.0, 1.0 - distance / 3.0)            # neighbours of the pill light up a little
+            level = (art.TRACK + 50) + (art.SECONDARY - art.TRACK - 50) * glow
+            self.draw.text((x0 + index * step, y), letter, font=small, fill=int(level * strength), anchor="mm")
+        # the pill: grey levels in steps of 17 keep the picture cache small
+        fill = max(17, int(art.PRIMARY * strength) // 17 * 17)
+        centre = x0 + position * step
+        self.paste(art.shape(18, 20, 7, fill=fill), centre - 9, y - 10)
+        self.draw.text((centre, y + 0.5), frame.section_letter, font=art.font("bold", 14), fill=0, anchor="mm")
 
     def draw_volume(self, frame: VolumeFrame) -> None:
         muted = frame.is_muted

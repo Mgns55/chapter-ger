@@ -218,7 +218,7 @@ def make_playback_session() -> PlaybackSession:
 
 
 class OledServiceTest(unittest.TestCase):
-    def test_home_jump_letter_sits_on_the_cover_without_moving_content(self) -> None:
+    def test_home_jump_letter_bar_leaves_cover_and_title_alone(self) -> None:
         from PIL import Image, ImageDraw
 
         def draw(frame):
@@ -228,12 +228,16 @@ class OledServiceTest(unittest.TestCase):
             display.draw_home(frame)
             return display.image
 
-        plain = draw(HomeFrame("Matilda", "By Roald Dahl"))
-        jumping = draw(HomeFrame("Matilda", "By Roald Dahl", section_letter="M", section_letter_fill=200))
+        plain = draw(HomeFrame("Matilda und der Zauberer", "By Roald Dahl"))
+        bar = draw(HomeFrame("Matilda und der Zauberer", "By Roald Dahl", section_letter="M",
+                             section_letter_fill=255, ruler_position=13.0, ruler_appear=1.0))
 
-        text_area = (72, 0, 256, 64)
-        self.assertEqual(plain.crop(text_area).tobytes(), jumping.crop(text_area).tobytes())
-        self.assertNotEqual(plain.crop((0, 0, 64, 64)).tobytes(), jumping.crop((0, 0, 64, 64)).tobytes())
+        cover_and_title = (0, 0, 256, 40)
+        self.assertEqual(plain.crop(cover_and_title).tobytes(), bar.crop(cover_and_title).tobytes())
+        self.assertNotEqual(plain.crop((72, 41, 256, 64)).tobytes(), bar.crop((72, 41, 256, 64)).tobytes())
+        # the light pill sits over the M
+        step = (250 - 76) / 26
+        self.assertGreater(bar.getpixel((int(76 + 13 * step) + 6, 45)), 150)
 
     def test_oled_text_uses_ascii_apostrophes(self) -> None:
         self.assertEqual(oled_safe_text("Charlotte\u2019s Web"), "Charlotte's Web")

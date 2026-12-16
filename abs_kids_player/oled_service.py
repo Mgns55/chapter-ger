@@ -113,6 +113,7 @@ from . import easter_eggs
 
 
 DEFAULT_REFRESH_SECONDS = 0.14
+ANIMATION_REFRESH_SECONDS = 1 / 30       # while something glides or fades (the A-Z bar)
 DEFAULT_STATUS_REFRESH_SECONDS = 5.0
 DEFAULT_SPLASH_SECONDS = 0.5
 DEFAULT_STARTUP_NETWORK_GRACE_SECONDS = 30.0
@@ -2032,7 +2033,10 @@ def run_oled_service(
                         bluetooth_connected,
                     )
                 )
-                wait_for_input_or_timeout(shutdown, events, refresh_seconds, now)
+                animating = getattr(menu, "animating", False) and not screen_saver_visible
+                wait_for_input_or_timeout(
+                    shutdown, events, ANIMATION_REFRESH_SECONDS if animating else refresh_seconds, now
+                )
             except Exception:
                 print("OLED service loop error:")
                 traceback.print_exc()
